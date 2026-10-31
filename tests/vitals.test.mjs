@@ -991,6 +991,8 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
     envelope("session.step.ended", { sessionID: unknownSession, assistantMessageID: "msg_unk", tokens: { output: 4 } }, base + 150),
     envelope("session.renamed.event", { sessionID: unknownSession }, base + 160),
     envelope("session.renamed.event", { sessionID: unknownSession }, base + 170),
+    envelope("session.archived", { sessionID: unknownSession }, base + 180),
+    envelope("session.unarchived", { sessionID: unknownSession }, base + 190),
     envelope("session.execution.succeeded", { sessionID: unknownSession }, base + 200),
   ]
   const { storage, cleanup } = await run(events)
@@ -998,6 +1000,7 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
   check("an unknown event is counted on the record", record.unknownEventTypes === "session.renamed.event×2", JSON.stringify(record.unknownEventTypes))
   check("an unknown event does not stop the measurement", record.messageID === "msg_unk" && record.outputTokens === 4, JSON.stringify([record.messageID, record.outputTokens]))
   check("unknown types are declared as a set", vitalsInternals.HANDLED_TYPES.has("session.text.delta") && !vitalsInternals.HANDLED_TYPES.has("session.renamed.event"))
+  check("archiving is lifecycle, not an unknown measurement", vitalsInternals.IGNORED_TYPES.has("session.archived") && vitalsInternals.IGNORED_TYPES.has("session.unarchived"))
   cleanup()
 }
 

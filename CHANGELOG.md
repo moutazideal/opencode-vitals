@@ -4,6 +4,25 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-10-31
+
+### Changed
+
+- The API pin now tracks OpenCode 2.2.5 (`@opencode/plugin` and
+  `@opencode/schema`), which is the release this plugin was last verified
+  against. Every event the plugin handles still exists in that schema, and the
+  full suite passes against it.
+
+### Fixed
+
+- `session.archived` and `session.unarchived` are lifecycle events, not
+  measurements. They are named as ignored, so archiving a session no longer
+  produces an "unknown event type" warning.
+
+### Measured
+
+- 494 checks, up from 493.
+
 ## [0.2.0] - 2026-10-10
 
 Arabic text reads correctly in messages and the prompt box — folded into the same

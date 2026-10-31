@@ -1,6 +1,6 @@
 {
   "name": "opencode-vitals",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "OpenCode V2 plugin that shows session turns, steps, and average streaming tok/s inside OpenCode's own composer, and fixes Arabic (RTL) text direction in messages and the prompt box",
   "author": {
     "name": "Moutaz Darwesh",
@@ -41,8 +41,8 @@
     "prepublishOnly": "npm test"
   },
   "devDependencies": {
-    "@opencode/plugin": "2.0.24",
-    "@opencode/schema": "2.0.24"
+    "@opencode/plugin": "2.2.5",
+    "@opencode/schema": "2.2.5"
   },
   "keywords": [
     "opencode",

@@ -625,6 +625,8 @@ const IGNORED_TYPES = new Set([
   "session.moved",
   "session.renamed",
   "session.forked",
+  "session.archived",
+  "session.unarchived",
   "session.status",
   "session.permissions",
   "session.compacted",

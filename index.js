@@ -78,11 +78,11 @@ const companions = globalThis[COMPANIONS_KEY] ?? (globalThis[COMPANIONS_KEY] = {
 // window, so there is no second process to own anything; the name is kept out of
 // the code entirely and a stale lock from an older copy is simply ignored.
 const PLUGIN_VERSION_FILE = join(STATUS_DIR, "plugin-version.json")
-// How many recent responses the readout averages for its "last 10" reading. The
-// session average answers "is this session fast"; this answers "was the work I
-// just watched fast", which is the question a long session's average stops
-// being able to answer.
-const RECENT_RATE_COUNT = 10
+// How many recent responses the readout keeps for its "last1" reading. The
+// session average answers "is this session fast"; the latest rate answers "was
+// the work I just watched fast", which is the question a long session's average
+// stops being able to answer. One value is all that reading is.
+const RECENT_RATE_COUNT = 1
 // Mirrors SUBAGENT_FIELDS in bar.py: the delegated-work counters travel with the
 // snapshot, so a bar from another version still keeps them.
 const SUBAGENT_FIELDS = ["subagentTurns", "subagentSteps"]
@@ -860,7 +860,7 @@ function createState(rawOptions, context = {}) {
     // History is capped, so a rebuilt session can be behind the totals this or
     // another instance already published. The totals file is the further-along
     // record of the session, and starting from it is what stops a restart from
-    // walking a session's numbers — and its last-ten list — backwards.
+    // walking a session's numbers — and its last-rate reading — backwards.
     try {
       const raw = JSON.parse(await readFile(SESSION_TOTALS_FILE, "utf8"))
       const sessions = isRecord(raw?.sessions) ? raw.sessions : {}
@@ -872,7 +872,7 @@ function createState(rawOptions, context = {}) {
       // No totals file yet (or it is unreadable): history alone is what there is.
     }
     // Publish what was just rebuilt, so the readout gets the merged view — including
-    // the last-ten list history supplied — without waiting for a new response.
+    // the last-rate reading history supplied — without waiting for a new response.
     void publishSessionTotals().catch(() => {})
   }
 
@@ -899,8 +899,8 @@ function createState(rawOptions, context = {}) {
       subagentSteps: 0,
       project,
       tokensPerSecond: null,
-      // The rates of the most recent responses, oldest first, so the readout can
-      // average the last ten instead of the whole session. A response without a
+      // The rate of the most recent response, so the readout can show the reply
+      // that just finished instead of the whole session. A response without a
       // rate contributes nothing rather than a zero.
       recentRates: [],
       // Bumped on every change to these totals. `turns` cannot rank a parent that
@@ -914,9 +914,8 @@ function createState(rawOptions, context = {}) {
   function pushRecentRate(totals, rate) {
     // Every finished response contributes its rate. A replayed response never
     // reaches here — the response marker and the completed-turn set refuse it
-    // first — so a value that merely equals its neighbour's is a real response
-    // that happened to run at the same speed, and skipping it made the last-ten
-    // mean a mean of nine.
+    // first — so a value that merely equals the previous one is a real response
+    // that happened to run at the same speed, and it still replaces the reading.
     if (!Number.isFinite(rate) || rate <= 0) return
     totals.recentRates.push(Math.round(rate * 10) / 10)
     while (totals.recentRates.length > RECENT_RATE_COUNT) totals.recentRates.shift()

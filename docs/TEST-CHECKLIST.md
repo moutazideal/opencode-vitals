@@ -116,10 +116,10 @@ The property that matters most: a number on screen is a number that happened.
 | 5.1 | Totals never go backwards | a restart or a stale file never reduces turns/steps | core | |
 | 5.2 | Snapshots are whole | never turns from one turn beside steps from another | core | |
 | 5.3 | Rate is tokens ÷ that turn's own time | no record where the division never happened | core | |
-| 5.4 | Last-ten is the last ten **responses** | not steps; documented as responses | core, ui | |
-| 5.5 | A response with no rate is skipped | it does not enter the last-ten list as a zero | core | |
-| 5.6 | Fewer than ten responses | average over what exists | core, ui | |
-| 5.7 | Last-ten survives a restart | the list is seeded, not restarted | core | |
+| 5.4 | Last1 is the latest **response** | not a step; documented as a response | core, ui | |
+| 5.5 | A response with no rate is skipped | it does not replace the last real rate with a zero | core | |
+| 5.6 | No response with a rate yet | the reading is a dash, not a zero | core, ui | |
+| 5.7 | Last1 survives a restart | the rate is seeded, not restarted | core | |
 | 5.8 | No subagent time in a parent rate | see 3.2 | core | |
 | 5.9 | Unknown events are visible | a renamed event is reported, not silently dropped | core | |
 

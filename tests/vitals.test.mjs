@@ -1167,8 +1167,8 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
   single.cleanup()
 }
 
-// 44. The bar's second number: the average of the last ten responses, kept in
-// the session totals so it survives a reload and travels with the snapshot.
+// 44. The bar's second number: the rate of the last response, kept in the
+// session totals so it survives a reload and travels with the snapshot.
 {
   const recentSession = `ses_recent${unique}`
   const events = []
@@ -1184,16 +1184,15 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
   const { storage, cleanup } = await run(events)
   const record = await waitForRecord(storage, (item) => item.assistantMessageID === "msg_r12" || item.messageID === "msg_r12")
   const rates = record.sessionTotals?.recentRates ?? []
-  check("each response leaves its rate in the session totals", record.sessionTotals?.turns === 12 && rates.length === 10, JSON.stringify([record.sessionTotals?.turns, rates.length]))
+  check("each response leaves its rate in the session totals", record.sessionTotals?.turns === 12 && rates.length === 1, JSON.stringify([record.sessionTotals?.turns, rates.length]))
   // Each turn was one short message, so its rate is its tokens over 100ms:
-  // 10..120 tokens => 100..1200 tok/s. The oldest two fell off the end.
-  check("only the last ten are kept", Math.abs(rates[0] - 300) < 0.01 && Math.abs(rates[9] - 1200) < 0.01, JSON.stringify(rates))
-  check("the rates are newest last", rates.every((rate, index) => index === 0 || rate > rates[index - 1]), JSON.stringify(rates))
+  // 10..120 tokens => 100..1200 tok/s. Only the newest is kept.
+  check("the last response replaces the previous rate", Math.abs(rates[0] - 1200) < 0.01, JSON.stringify(rates))
   cleanup()
 }
 
 // 45. A response with no honest rate is skipped instead of counted as zero, so
-// it cannot drag the last-ten average down.
+// it cannot replace the last real rate with a zero.
 {
   const mixedSession = `ses_mixed${unique}`
   const events = [
@@ -1210,7 +1209,7 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
   const { storage, cleanup } = await run(events)
   const record = await waitForRecord(storage, (item) => item.sessionTotals?.turns === 2)
   const rates = record.sessionTotals?.recentRates ?? []
-  check("a rate-less response is not a zero", rates.length === 1, JSON.stringify(rates))
+  check("a rate-less response is not a zero", rates.length === 1 && Math.abs(rates[0] - 500) < 0.01, JSON.stringify(rates))
   check("its tokens are still in the session", record.sessionTotals?.generatedTokens === 150, JSON.stringify(record.sessionTotals))
   cleanup()
 }
@@ -1218,8 +1217,8 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
 // 46. A restart resumes from the totals file, not only from a capped history.
 // History keeps twenty records across all sessions, so a plugin that rebuilt
 // its view from that alone came back behind the totals it had already
-// published — and the readout kept showing the older snapshot, last-ten list and
-// all, until the rebuilt count caught up.
+// published — and the readout kept showing the older snapshot, last-rate
+// reading and all, until the rebuilt count caught up.
 {
   const resumeSession = `ses_resume${unique}`
   const totalsPath = join(SUITE_TMP, "opencode-latency-monitor", "session-totals.json")
@@ -1252,7 +1251,7 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
   check("a restart continues the published totals", record.sessionTotals?.turns === 8 && record.sessionTotals?.steps === 91, JSON.stringify(record.sessionTotals))
   check("the tokens of the previous run are still there", record.sessionTotals?.generatedTokens === 8030, JSON.stringify(record.sessionTotals?.generatedTokens))
   const resumedRates = record.sessionTotals?.recentRates ?? []
-  check("the last-ten list resumes from the file", resumedRates.length === 3 && resumedRates[0] === 150 && resumedRates[1] === 250, JSON.stringify(resumedRates))
+  check("the last-rate reading resumes from the file", resumedRates.length === 1 && Math.abs(resumedRates[0] - 300) < 0.01, JSON.stringify(resumedRates))
   cleanup()
   if (previousTotals !== null) writeFileSync(totalsPath, previousTotals)
   else rmSync(totalsPath, { force: true })
@@ -1298,7 +1297,7 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
   // stream time would print a speed the parent never produced.
   check("the parent's rate does not claim the subagent's speed", parentTotals?.tokensPerSecond === null, JSON.stringify(parentTotals?.tokensPerSecond))
   check("the parent's stream time is untouched", parentTotals?.activeStreamMs === 0, JSON.stringify(parentTotals?.activeStreamMs))
-  check("the parent's last-ten list is untouched", (parentTotals?.recentRates ?? []).length === 0, JSON.stringify(parentTotals?.recentRates))
+  check("the parent's last-rate reading is untouched", (parentTotals?.recentRates ?? []).length === 0, JSON.stringify(parentTotals?.recentRates))
   cleanup()
   if (previous !== null) writeFileSync(totalsPath, previous)
   else rmSync(totalsPath, { force: true })
@@ -1769,7 +1768,8 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
     check("the readout is placed in the composer's row", Boolean(row), JSON.stringify(win.host.children.length))
     check("it shows the session's own numbers", row.text.includes("9") && row.text.includes("35") && row.text.includes("129"), row.text)
     check("it labels the rate rather than showing a bare number", row.text.includes("tok/s"), row.text)
-    check("it shows the mean of the recent rates", row.text.includes("114"), row.text)
+    check("it shows the latest rate, not the mean", row.text.includes("108") && !row.text.includes("114"), row.text)
+    check("it labels the latest rate last1", row.text.includes("last1"), row.text)
     check("it asks for the session the window is showing", win.asked.some((url) => url.includes("session=ses_abc123")), JSON.stringify(win.asked))
   }
 
@@ -2573,8 +2573,9 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
   check("a vanished asset is answered, not thrown", response.code === 503 && response.destroyed === false, JSON.stringify({ code: response.code, body: response.body }))
 }
 
-// Two responses that ran at the same speed are two responses. The last-ten list
-// used to drop the second because its rate equalled the first's.
+// The latest response replaces the previous reading even when both ran at the
+// same speed. The last-ten list used to drop the second as a duplicate; with a
+// single slot, a repeated value is a real response and still becomes the reading.
 {
   const equalSession = `ses_eqrate${unique}`
   const events = []
@@ -2589,7 +2590,8 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
   }
   const { storage, cleanup } = await run(events)
   const record = await waitForRecord(storage, (item) => item.sessionTotals?.turns === 2)
-  check("two responses with the same rate are both kept", (record.sessionTotals?.recentRates ?? []).length === 2, JSON.stringify(record.sessionTotals?.recentRates))
+  const rates = record.sessionTotals?.recentRates ?? []
+  check("a repeated rate still replaces the reading", rates.length === 1 && Math.abs(rates[0] - 100) < 0.01, JSON.stringify(rates))
   cleanup()
 }
 

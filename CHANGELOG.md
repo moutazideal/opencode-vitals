@@ -4,6 +4,25 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - 2026-11-03
+
+The second number is the reply you just watched, not an average of the last ten.
+
+### Changed
+
+- **The `last10` reading is now `last1`.** It is the streaming rate of the most
+  recent completed response, beside the session average. The session average
+  still answers "is this session fast"; `last1` answers "how fast was the reply
+  that just landed". A response with no honest rate is skipped, so the reading
+  stays on the last response that had one.
+- Only that latest rate is kept in the session snapshot. A snapshot written by an
+  older version seeds it from the last value in its old ten-rate list.
+- The README screenshots were updated to show the new label.
+
+### Measured
+
+- 494 checks.
+
 ## [0.2.1] - 2026-10-31
 
 ### Changed

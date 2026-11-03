@@ -30,9 +30,9 @@ const POLL_MS = 1000
 const GIVE_UP_AFTER = 10
 
 // What each reading is called in the row. The unit is the word that makes the
-// number readable without a legend: "123 tok/s" and "114 last10" say what they
+// number readable without a legend: "123 tok/s" and "114 last1" say what they
 // are, where bare numbers do not.
-const UNITS = { turns: "turns", steps: "steps", rate: "tok/s", last: "last10" }
+const UNITS = { turns: "turns", steps: "steps", rate: "tok/s", last: "last1" }
 
 const format = (value) => {
   if (value === null || value === undefined || !Number.isFinite(value)) return null
@@ -40,11 +40,13 @@ const format = (value) => {
   return String(Math.round(value))
 }
 
-const mean = (rates) => {
+const latest = (rates) => {
   if (!Array.isArray(rates)) return null
-  const usable = rates.filter((rate) => Number.isFinite(rate) && rate > 0)
-  if (usable.length === 0) return null
-  return usable.reduce((total, rate) => total + rate, 0) / usable.length
+  for (let index = rates.length - 1; index >= 0; index -= 1) {
+    const rate = rates[index]
+    if (Number.isFinite(rate) && rate > 0) return rate
+  }
+  return null
 }
 
 // The session this window is showing. The titlebar keeps one tab per session and
@@ -147,7 +149,7 @@ const paint = (payload) => {
     turns: format(totals.turns),
     steps: format(totals.steps),
     rate: format(totals.tokensPerSecond),
-    last: format(mean(totals.recentRates)),
+    last: format(latest(totals.recentRates)),
   }
   for (const key of Object.keys(UNITS)) {
     const shown = values[key]

@@ -4,6 +4,44 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.3] - 2026-11-04
+
+A rate is measured from the step's own provider-active time, not from how
+quickly the deltas happened to arrive.
+
+### Fixed
+
+- **`tok/s` could print absurd numbers when a provider delivered a reply in one
+  chunk, or a few bursty ones.** The denominator was the time between the first
+  and last delivery event, so a reply that took seconds could be divided by a few
+  milliseconds. A real record showed **117,666.7 tok/s** for 706 tokens whose
+  steps took 9.56 seconds — an honest 73.8 tok/s. The rate now uses each step's
+  `step.started` → `step.streamed` provider time, falling back to `step.ended`
+  only when `step.streamed` is absent. This includes time to first token, covers
+  reasoning and tool-call tokens, and keeps tool execution out of the denominator.
+- **A partial denominator is no rate.** If only some token-bearing steps have
+  timing, the record says `unavailable` instead of dividing all tokens by the
+  steps that happened to be timed.
+- **`last1` inherited rates measured the old way.** A snapshot from before this
+  change keeps its turns, steps and tokens, but its stored rate and last1 reading
+  are dropped rather than averaged into the new measurement. The launcher host
+  likewise refuses to serve an unversioned rate.
+- A final `session.text.ended` snapshot now extends the legacy delta span, so an
+  atomic final chunk no longer contributes characters with no time.
+
+### Changed
+
+- `session.step.streamed` is a measured boundary now, not an ignored event.
+- `rateSource` gained `step-provider` and `step-ended`; `stream-span` is a legacy
+  fallback used only when it covers every counted step. The README explains the
+  new denominator and the migration.
+- Test fixtures grew a burst-reply regression, a tool-settlement boundary test, a
+  partial-timing test, and a legacy-rate migration test.
+
+### Measured
+
+- 505 checks, up from 494.
+
 ## [0.2.2] - 2026-11-03
 
 The second number is the reply you just watched, not an average of the last ten.

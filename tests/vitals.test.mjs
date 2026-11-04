@@ -154,6 +154,7 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
     envelope("session.text.delta", { sessionID: S, assistantMessageID: "msg_a", ordinal: 0, delta: " wor" }, base + 200),
     envelope("session.text.delta", { sessionID: S, assistantMessageID: "msg_a", ordinal: 0, delta: "ld" }, base + 300),
     envelope("session.text.ended", { sessionID: S, assistantMessageID: "msg_a", ordinal: 0, text: "Hello world" }, base + 310),
+    envelope("session.step.streamed", { sessionID: S, assistantMessageID: "msg_a" }, base + 400),
     envelope("session.step.ended", { sessionID: S, assistantMessageID: "msg_a", tokens: { input: 5, output: 10, reasoning: 4, cache: { read: 0, write: 0 } } }, base + 400),
     envelope("session.usage.updated", { sessionID: S, tokens: { input: 5, output: 110, reasoning: 104, cache: { read: 0, write: 0 } } }, base + 410),
     envelope("session.execution.succeeded", { sessionID: S }, base + 500),
@@ -166,15 +167,16 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
   check("single-step first text", record.firstTextMs === 90, JSON.stringify(record.firstTextMs))
   check("single-step total", record.totalMs === 290, JSON.stringify(record.totalMs))
   check("single-step from first to last", record.firstToLastMs === 200, JSON.stringify(record.firstToLastMs))
-  check("single-step stream", record.activeStreamMs === 200, JSON.stringify(record.activeStreamMs))
+  check("single-step stream", record.activeStreamMs === 380, JSON.stringify(record.activeStreamMs))
   check("single-step output tokens", record.outputTokens === 10, JSON.stringify(record.outputTokens))
   check("single-step reasoning tokens", record.reasoningTokens === 4, JSON.stringify(record.reasoningTokens))
   check("single-step source", record.outputTokenSource === "step", record.outputTokenSource)
-  check("single-step tps", Math.abs(record.tokensPerSecond - 70) < 0.001, JSON.stringify(record.tokensPerSecond))
+  check("single-step tps", Math.abs(record.tokensPerSecond - 14 / 0.38) < 0.001, JSON.stringify(record.tokensPerSecond))
+  check("single-step rate uses the provider step", record.rateSource === "step-provider", record.rateSource)
   check("session totals turns", record.sessionTotals?.turns === 1, JSON.stringify(record.sessionTotals))
   check("session totals steps", record.sessionTotals?.steps === 1, JSON.stringify(record.sessionTotals))
   check("session totals tokens", record.sessionTotals?.generatedTokens === 14, JSON.stringify(record.sessionTotals))
-  check("session totals tps", Math.abs((record.sessionTotals?.tokensPerSecond ?? 0) - 70) < 0.001, JSON.stringify(record.sessionTotals))
+  check("session totals tps", Math.abs((record.sessionTotals?.tokensPerSecond ?? 0) - 14 / 0.38) < 0.001, JSON.stringify(record.sessionTotals))
   check("single-step start", record.startSource === "execution", record.startSource)
   check("single-step not inferred", record.inferredStart === false)
   cleanup()
@@ -190,6 +192,7 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
     envelope("session.reasoning.delta", { sessionID: S, assistantMessageID: "msg_b", ordinal: 0, delta: " more" }, base + 200),
     envelope("session.reasoning.ended", { sessionID: S, assistantMessageID: "msg_b", ordinal: 0, text: "thinking more" }, base + 210),
     envelope("session.text.delta", { sessionID: S, assistantMessageID: "msg_b", ordinal: 0, delta: "Hi" }, base + 1000),
+    envelope("session.step.streamed", { sessionID: S, assistantMessageID: "msg_b" }, base + 1000),
     envelope("session.step.ended", { sessionID: S, assistantMessageID: "msg_b", tokens: { input: 1, output: 2, reasoning: 3, cache: {} } }, base + 1100),
     envelope("session.execution.succeeded", { sessionID: S }, base + 1200),
   ]
@@ -201,7 +204,7 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
   check("reasoning chars text only", record.characterCount === 2, JSON.stringify(record.characterCount))
   check("reasoning characters", record.reasoningCharacterCount === 13, JSON.stringify(record.reasoningCharacterCount))
   check("reasoning generated tokens", record.generatedTokens === 5, JSON.stringify(record.generatedTokens))
-  check("reasoning tps over active span", Math.abs(record.tokensPerSecond - 5 / 0.9) < 0.05, JSON.stringify(record.tokensPerSecond))
+  check("reasoning tps over the provider step", Math.abs(record.tokensPerSecond - 5 / 0.995) < 0.001, JSON.stringify(record.tokensPerSecond))
   cleanup()
 }
 
@@ -476,8 +479,8 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
   check("session totals first turn", first?.sessionTotals?.turns === 1 && first?.sessionTotals?.steps === 1, JSON.stringify(first?.sessionTotals))
   check("session totals second turn", second?.sessionTotals?.turns === 2 && second?.sessionTotals?.steps === 2, JSON.stringify(second?.sessionTotals))
   check("session totals token sum", second?.sessionTotals?.generatedTokens === 20, JSON.stringify(second?.sessionTotals))
-  check("session totals stream sum", second?.sessionTotals?.activeStreamMs === 400, JSON.stringify(second?.sessionTotals))
-  check("session average tps", Math.abs((second?.sessionTotals?.tokensPerSecond ?? 0) - 50) < 0.001, JSON.stringify(second?.sessionTotals))
+  check("session totals stream sum", second?.sessionTotals?.activeStreamMs === 790, JSON.stringify(second?.sessionTotals))
+  check("session average tps", Math.abs((second?.sessionTotals?.tokensPerSecond ?? 0) - 20 / 0.79) < 0.001, JSON.stringify(second?.sessionTotals))
   cleanup()
 }
 
@@ -489,7 +492,7 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
       id: "seed-1",
       sequence: 1,
       sessionID: S,
-      sessionTotals: { turns: 5, steps: 50, generatedTokens: 500, activeStreamMs: 1000, tokensPerSecond: 500 },
+      sessionTotals: { turns: 5, steps: 50, generatedTokens: 500, activeStreamMs: 1000, tokensPerSecond: 500, rateMetric: 2 },
     }],
   }
   const events = [
@@ -1001,6 +1004,7 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
   check("an unknown event does not stop the measurement", record.messageID === "msg_unk" && record.outputTokens === 4, JSON.stringify([record.messageID, record.outputTokens]))
   check("unknown types are declared as a set", vitalsInternals.HANDLED_TYPES.has("session.text.delta") && !vitalsInternals.HANDLED_TYPES.has("session.renamed.event"))
   check("archiving is lifecycle, not an unknown measurement", vitalsInternals.IGNORED_TYPES.has("session.archived") && vitalsInternals.IGNORED_TYPES.has("session.unarchived"))
+  check("step.streamed is a measured boundary, not an ignored event", vitalsInternals.HANDLED_TYPES.has("session.step.streamed") && !vitalsInternals.IGNORED_TYPES.has("session.step.streamed"))
   cleanup()
 }
 
@@ -1214,11 +1218,9 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
   cleanup()
 }
 
-// 46. A restart resumes from the totals file, not only from a capped history.
-// History keeps twenty records across all sessions, so a plugin that rebuilt
-// its view from that alone came back behind the totals it had already
-// published — and the readout kept showing the older snapshot, last-rate
-// reading and all, until the rebuilt count caught up.
+// 46. A restart keeps the totals file's turns, steps and tokens, but drops a rate
+// measured with the old delta-span denominator. Mixing that number with a
+// step-time rate would keep a 117,666 tok/s reply on screen forever.
 {
   const resumeSession = `ses_resume${unique}`
   const totalsPath = join(SUITE_TMP, "opencode-latency-monitor", "session-totals.json")
@@ -1232,9 +1234,9 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
         outputTokens: 7000,
         reasoningTokens: 1000,
         generatedTokens: 8000,
-        activeStreamMs: 40000,
-        tokensPerSecond: 200,
-        recentRates: [150, 250],
+        activeStreamMs: 5,
+        tokensPerSecond: 117666.7,
+        recentRates: [117666.7],
         updatedAt: "2026-01-01T00:00:00.000Z",
       },
     },
@@ -1251,10 +1253,75 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
   check("a restart continues the published totals", record.sessionTotals?.turns === 8 && record.sessionTotals?.steps === 91, JSON.stringify(record.sessionTotals))
   check("the tokens of the previous run are still there", record.sessionTotals?.generatedTokens === 8030, JSON.stringify(record.sessionTotals?.generatedTokens))
   const resumedRates = record.sessionTotals?.recentRates ?? []
-  check("the last-rate reading resumes from the file", resumedRates.length === 1 && Math.abs(resumedRates[0] - 300) < 0.01, JSON.stringify(resumedRates))
+  check("the legacy rate is discarded, not averaged in", Math.abs((record.sessionTotals?.tokensPerSecond ?? 0) - 300) < 0.01, JSON.stringify(record.sessionTotals?.tokensPerSecond))
+  check("and its last-rate reading is replaced", resumedRates.length === 1 && Math.abs(resumedRates[0] - 300) < 0.01, JSON.stringify(resumedRates))
   cleanup()
   if (previousTotals !== null) writeFileSync(totalsPath, previousTotals)
   else rmSync(totalsPath, { force: true })
+}
+
+// 47. A provider that sends the whole reply in one snapshot, or a few bursty
+// deltas, must not produce a rate from the few milliseconds between delivery
+// events. The step's own start and provider-body boundary are the denominator.
+{
+  const burstSession = `ses_burst${unique}`
+  const t = base
+  const events = [
+    envelope("session.execution.started", { sessionID: burstSession }, t),
+    envelope("session.step.started", { sessionID: burstSession, assistantMessageID: "msg_burst", started: t + 10 }, t + 10),
+    envelope("session.text.ended", { sessionID: burstSession, assistantMessageID: "msg_burst", ordinal: 0, text: "x".repeat(240) }, t + 7000),
+    envelope("session.tool.input.started", { sessionID: burstSession, assistantMessageID: "msg_burst", id: "call_1", name: "read" }, t + 7001),
+    envelope("session.tool.input.ended", { sessionID: burstSession, assistantMessageID: "msg_burst", id: "call_1", text: '{"path":"a"}' }, t + 7005),
+    envelope("session.step.streamed", { sessionID: burstSession, assistantMessageID: "msg_burst" }, t + 7005),
+    envelope("session.step.ended", { sessionID: burstSession, assistantMessageID: "msg_burst", tokens: { output: 700, reasoning: 6 } }, t + 7005),
+    envelope("session.execution.succeeded", { sessionID: burstSession }, t + 7100),
+  ]
+  const { storage, cleanup } = await run(events)
+  const record = await waitForRecord(storage, (item) => item.sessionID === burstSession)
+  check("a burst reply uses the provider step, not the delta gap", record.rateSource === "step-provider" && record.activeStreamMs === 6995, JSON.stringify([record.rateSource, record.activeStreamMs, record.streamSpanMs]))
+  check("and the old delta span is kept only as a diagnostic", record.streamSpanMs === 5, JSON.stringify(record.streamSpanMs))
+  check("the burst rate is not 117,666 tok/s", Math.abs((record.tokensPerSecond ?? 0) - 706 / 6.995) < 0.01 && record.tokensPerSecond < 500, JSON.stringify(record.tokensPerSecond))
+  cleanup()
+}
+
+// 48. step.streamed is the provider body boundary; step.ended can come much later
+// because the server waits for tools to settle. The rate uses the earlier one.
+{
+  const settleSession = `ses_settle${unique}`
+  const t = base
+  const events = [
+    envelope("session.execution.started", { sessionID: settleSession }, t),
+    envelope("session.step.started", { sessionID: settleSession, assistantMessageID: "msg_settle", started: t + 10 }, t + 10),
+    envelope("session.text.delta", { sessionID: settleSession, assistantMessageID: "msg_settle", ordinal: 0, delta: "done" }, t + 100),
+    envelope("session.step.streamed", { sessionID: settleSession, assistantMessageID: "msg_settle" }, t + 500),
+    envelope("session.step.ended", { sessionID: settleSession, assistantMessageID: "msg_settle", tokens: { output: 100 } }, t + 9000),
+    envelope("session.execution.succeeded", { sessionID: settleSession }, t + 9100),
+  ]
+  const { storage, cleanup } = await run(events)
+  const record = await waitForRecord(storage, (item) => item.sessionID === settleSession)
+  check("tool settlement stays out of the provider step", record.activeStreamMs === 490 && record.rateSource === "step-provider", JSON.stringify([record.activeStreamMs, record.rateSource]))
+  check("the settled rate is the provider rate", Math.abs((record.tokensPerSecond ?? 0) - 100 / 0.49) < 0.01, JSON.stringify(record.tokensPerSecond))
+  cleanup()
+}
+
+// 49. Tokens from a step with no start boundary cannot be divided by the one
+// step that did have one. A partial denominator is no rate at all.
+{
+  const partialSession = `ses_partial${unique}`
+  const t = base
+  const events = [
+    envelope("session.execution.started", { sessionID: partialSession }, t),
+    envelope("session.step.started", { sessionID: partialSession, assistantMessageID: "msg_part1", started: t + 10 }, t + 10),
+    envelope("session.step.streamed", { sessionID: partialSession, assistantMessageID: "msg_part1" }, t + 200),
+    envelope("session.step.ended", { sessionID: partialSession, assistantMessageID: "msg_part1", tokens: { output: 50 } }, t + 200),
+    envelope("session.step.ended", { sessionID: partialSession, assistantMessageID: "msg_part2", tokens: { output: 50 } }, t + 1000),
+    envelope("session.execution.succeeded", { sessionID: partialSession }, t + 1100),
+  ]
+  const { storage, cleanup } = await run(events)
+  const record = await waitForRecord(storage, (item) => item.sessionID === partialSession)
+  check("a partial step denominator is unavailable", record.tokensPerSecond === null && record.activeStreamMs === null && record.rateSource === "unavailable", JSON.stringify([record.tokensPerSecond, record.activeStreamMs, record.rateSource]))
+  check("but both steps' tokens are still counted", record.generatedTokens === 100, JSON.stringify(record.generatedTokens))
+  cleanup()
 }
 
 // A subagent runs as a child session, so its events carry the child's id and the
@@ -2826,9 +2893,14 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
   const totalsFile = join(tmpdir(), "opencode-latency-monitor", "session-totals.json")
   mkdirSync(dirname(totalsFile), { recursive: true })
   const saved = existsSync(totalsFile) ? readFileSync(totalsFile, "utf8") : null
-  writeFileSync(totalsFile, JSON.stringify({ version: 1, sessions: { ses_x: { turns: 3, steps: 5, outputTokens: 900, tokensPerSecond: 120.5, recentRates: [100, 120.5], subagentSteps: 1, updatedAt: "t" } } }))
+  writeFileSync(totalsFile, JSON.stringify({ version: 1, sessions: {
+    ses_x: { turns: 3, steps: 5, outputTokens: 900, tokensPerSecond: 120.5, recentRates: [100, 120.5], subagentSteps: 1, updatedAt: "t", rateMetric: 2 },
+    ses_legacy: { turns: 4, steps: 6, outputTokens: 900, tokensPerSecond: 117666.7, recentRates: [117666.7], subagentSteps: 0, updatedAt: "t" },
+  } }))
   const answered = readTotals("ses_x")
   check("host: the totals come from the published file", answered.sessionID === "ses_x" && answered.totals.turns === 3 && answered.totals.tokensPerSecond === 120.5, JSON.stringify(answered))
+  const legacyAnswer = readTotals("ses_legacy")
+  check("host: a legacy rate is never served", legacyAnswer.totals?.tokensPerSecond === null && (legacyAnswer.totals?.recentRates ?? []).length === 0, JSON.stringify(legacyAnswer))
   check("host: a session with no totals is null, not a neighbour's numbers", readTotals("ses_none").totals === null)
   check("host: no session is a null answer", readTotals(null).sessionID === null)
   if (saved === null) rmSync(totalsFile, { force: true })
@@ -2970,11 +3042,11 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
     envelope("session.execution.succeeded", { sessionID: parent }, t + 3200),
   ], { sessions: { [child]: { id: child, parentID: parent } } })
   const record = await waitForRecord(storage, (item) => item.sessionID === parent)
-  check("a subagent's tokens do not inflate the parent's rate", Math.abs((record.sessionTotals?.tokensPerSecond ?? 0) - 400 / 2.9) < 0.1, JSON.stringify(record.sessionTotals?.tokensPerSecond))
-  // The rate's inputs are the parent's own: 400 tokens over its own 2.9s. The
-  // delegated 1200 tokens are in the totals but never in this pair, no matter
+  check("a subagent's tokens do not inflate the parent's rate", Math.abs((record.sessionTotals?.tokensPerSecond ?? 0) - 400 / 3.09) < 0.1, JSON.stringify(record.sessionTotals?.tokensPerSecond))
+  // The rate's inputs are the parent's own: 400 tokens over its own 3.09s step.
+  // The delegated 1200 tokens are in the totals but never in this pair, no matter
   // when the subagent's finish lands relative to the parent's.
-  check("the parent's rate is built from its own tokens and time", record.sessionTotals?.ownGeneratedTokens === 400 && record.sessionTotals?.ownActiveStreamMs === 2900, JSON.stringify([record.sessionTotals?.ownGeneratedTokens, record.sessionTotals?.ownActiveStreamMs]))
+  check("the parent's rate is built from its own tokens and time", record.sessionTotals?.ownGeneratedTokens === 400 && record.sessionTotals?.ownActiveStreamMs === 3090, JSON.stringify([record.sessionTotals?.ownGeneratedTokens, record.sessionTotals?.ownActiveStreamMs]))
   cleanup()
 }
 

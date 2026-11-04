@@ -83,6 +83,12 @@ const PLUGIN_VERSION_FILE = join(STATUS_DIR, "plugin-version.json")
 // the work I just watched fast", which is the question a long session's average
 // stops being able to answer. One value is all that reading is.
 const RECENT_RATE_COUNT = 1
+// The denominator changed in 0.2.3: a response's rate now comes from the
+// provider-active time of its steps, not from the arrival times of deltas. Old
+// snapshots carry a rate measured the old way; their rate inputs are reset on
+// load instead of being averaged with the new definition. Their turns, steps and
+// tokens still carry over.
+const RATE_METRIC = 2
 // Mirrors SUBAGENT_FIELDS in bar.py: the delegated-work counters travel with the
 // snapshot, so a bar from another version still keeps them.
 const SUBAGENT_FIELDS = ["subagentTurns", "subagentSteps"]
@@ -587,6 +593,7 @@ const HANDLED_TYPES = new Set([
   "session.execution.failed",
   "session.execution.interrupted",
   "session.step.started",
+  "session.step.streamed",
   "session.step.ended",
   "session.step.failed",
   "session.text.started",
@@ -618,7 +625,6 @@ const IGNORED_TYPES = new Set([
   "session.model.selected",
   "session.agent.selected",
   "session.retry.scheduled",
-  "session.step.streamed",
   "session.compaction.delta",
   "session.created",
   "session.deleted",
@@ -899,6 +905,10 @@ function createState(rawOptions, context = {}) {
       subagentSteps: 0,
       project,
       tokensPerSecond: null,
+      // Which denominator the rate fields were measured with. Older snapshots
+      // carry a rate from the delta-arrival span; that number is not comparable
+      // with the step-time one and must not be averaged into it.
+      rateMetric: RATE_METRIC,
       // The rate of the most recent response, so the readout can show the reply
       // that just finished instead of the whole session. A response without a
       // rate contributes nothing rather than a zero.
@@ -946,13 +956,24 @@ function createState(rawOptions, context = {}) {
         }
         // A snapshot from before this field existed has no delegated-token
         // history to separate, so its own totals are all of it.
-        totals.ownGeneratedTokens = numberOrNull(snapshot.ownGeneratedTokens) ?? numberOrNull(snapshot.generatedTokens) ?? 0
-        totals.ownActiveStreamMs = numberOrNull(snapshot.ownActiveStreamMs) ?? numberOrNull(snapshot.activeStreamMs) ?? 0
+        const rated = (numberOrNull(snapshot.rateMetric) ?? 0) >= RATE_METRIC
+        totals.ownGeneratedTokens = rated
+          ? numberOrNull(snapshot.ownGeneratedTokens) ?? numberOrNull(snapshot.generatedTokens) ?? 0
+          : 0
+        totals.ownActiveStreamMs = rated
+          ? numberOrNull(snapshot.ownActiveStreamMs) ?? numberOrNull(snapshot.activeStreamMs) ?? 0
+          : 0
         totals.revision = numberOrNull(snapshot.revision) ?? 0
         if (typeof snapshot.project === "string" && snapshot.project) totals.project = snapshot.project
-        totals.tokensPerSecond = numberOrNull(snapshot.tokensPerSecond) ?? null
-        const recent = readRecentRates(snapshot.recentRates)
-        if (recent.length > 0) totals.recentRates = recent
+        totals.tokensPerSecond = rated ? numberOrNull(snapshot.tokensPerSecond) ?? null : null
+        if (Array.isArray(snapshot.recentRates)) {
+          // An explicitly empty list is newer information too: it must be able to
+          // clear a rate that came from the old denominator.
+          totals.recentRates = rated ? readRecentRates(snapshot.recentRates) : []
+        } else if (!rated) {
+          totals.recentRates = []
+        }
+        totals.rateMetric = RATE_METRIC
         totals.updatedAt = typeof snapshot.updatedAt === "string" ? snapshot.updatedAt : totals.updatedAt
       }
     } else {
@@ -961,23 +982,29 @@ function createState(rawOptions, context = {}) {
       for (const field of ["outputTokens", "reasoningTokens", "generatedTokens"]) {
         if (Number.isFinite(record[field]) && record[field] > 0) totals[field] += record[field]
       }
-      if (Number.isFinite(record.generatedTokens) && record.generatedTokens > 0) totals.ownGeneratedTokens += record.generatedTokens
       if (Number.isFinite(record.activeStreamMs) && record.activeStreamMs > 0) {
         totals.activeStreamMs += record.activeStreamMs
-        totals.ownActiveStreamMs += record.activeStreamMs
+      }
+      // The rate accumulators only accept records measured with the current
+      // denominator. Old history still contributes turns, steps and tokens; its
+      // rate is not comparable and is dropped.
+      if ((numberOrNull(record.rateMetric) ?? 0) >= RATE_METRIC) {
+        if (Number.isFinite(record.generatedTokens) && record.generatedTokens > 0) totals.ownGeneratedTokens += record.generatedTokens
+        if (Number.isFinite(record.activeStreamMs) && record.activeStreamMs > 0) totals.ownActiveStreamMs += record.activeStreamMs
+        totals.tokensPerSecond = totals.ownActiveStreamMs > 0 && totals.ownGeneratedTokens > 0
+          ? totals.ownGeneratedTokens / (totals.ownActiveStreamMs / 1000)
+          : totals.tokensPerSecond
       }
       totals.revision += 1
-      totals.tokensPerSecond = totals.ownActiveStreamMs > 0 && totals.ownGeneratedTokens > 0
-        ? totals.ownGeneratedTokens / (totals.ownActiveStreamMs / 1000)
-        : totals.tokensPerSecond
+      totals.rateMetric = RATE_METRIC
       totals.updatedAt = typeof record.completedAt === "string" ? record.completedAt : totals.updatedAt
     }
     // Deliberately no pushRecentRate here. A rate measured before the tool-call
     // arguments were counted as model time is a different quantity — that is the
     // 4686 tok/s that started all this — and mixing the two would put a number
     // nobody can defend in front of the user. The list starts with the first
-    // response measured the current way; a snapshot that already carries a list
-    // keeps it.
+    // response measured the current way; a rated snapshot that already carries a
+    // list keeps it.
     return totals
   }
 
@@ -1075,6 +1102,12 @@ function createState(rawOptions, context = {}) {
       toolInputs: new Map(),
       snapshotLengths: new Map(),
       spans: new Map(),
+      // One timing record per assistant message (one model step). The provider
+      // boundary is the honest denominator: step.started carries the request
+      // dispatch time, and step.streamed is emitted when the provider's response
+      // body ends, before any tool starts running.
+      stepTimings: new Map(),
+      untimedSteps: 0,
       stepCount: 0,
       stepOutputTokens: 0,
       stepReasoningTokens: 0,
@@ -1188,13 +1221,16 @@ function createState(rawOptions, context = {}) {
     return `${value.assistantMessageID ?? value.messageID ?? "text"}:${value.ordinal ?? 0}`
   }
 
-  function appendSnapshot(turn, key, text, receivedAt) {
+  function appendSnapshot(turn, key, text, receivedAt, messageID) {
     if (!turn || typeof text !== "string") return
     const characters = [...text]
     const previousLength = turn.snapshotLengths.get(key) ?? 0
     if (characters.length > previousLength) {
       turn.snapshotLengths.set(key, characters.length)
       recordTextDelta(turn, characters.slice(previousLength).join(""), receivedAt)
+      // A final snapshot is still output arriving late. Without this, the one
+      // event that carries an atomic reply contributed characters but no time.
+      updateSpan(turn, messageID, receivedAt)
       return
     }
     turn.snapshotLengths.set(key, previousLength)
@@ -1249,8 +1285,67 @@ function createState(rawOptions, context = {}) {
     updateSpan(turn, value.assistantMessageID, receivedAt)
   }
 
-  function addStepTokens(turn, tokens) {
+  function stepTiming(turn, messageID) {
+    let timing = turn.stepTimings.get(messageID)
+    if (!timing) {
+      timing = { startedAt: null, streamedAt: null, endedAt: null, counted: false, outputTokens: 0, reasoningTokens: 0, agentKey: null }
+      turn.stepTimings.set(messageID, timing)
+    }
+    return timing
+  }
+
+  // A retry starts the same assistant message again: its previous failed attempt
+  // must not leave tokens behind in the totals while the new attempt supplies a
+  // fresh duration. This is the one place a step's tokens are removed.
+  function subtractStepStats(turn, timing) {
+    if (!timing.counted) return
+    turn.stepCount = Math.max(0, turn.stepCount - 1)
+    turn.stepOutputTokens = Math.max(0, turn.stepOutputTokens - timing.outputTokens)
+    turn.stepReasoningTokens = Math.max(0, turn.stepReasoningTokens - timing.reasoningTokens)
+    const stats = timing.agentKey === null ? null : turn.agentStats.get(timing.agentKey)
+    if (stats) {
+      stats.steps = Math.max(0, stats.steps - 1)
+      stats.outputTokens = Math.max(0, stats.outputTokens - timing.outputTokens)
+      stats.reasoningTokens = Math.max(0, stats.reasoningTokens - timing.reasoningTokens)
+      if (stats.steps === 0) turn.agentStats.delete(timing.agentKey)
+    }
+    timing.counted = false
+  }
+
+  function noteStepStarted(turn, messageID, startedAt) {
+    if (!turn || typeof messageID !== "string" || !messageID) return
+    const timing = stepTiming(turn, messageID)
+    subtractStepStats(turn, timing)
+    timing.startedAt = Number.isFinite(startedAt) && startedAt > 0 ? startedAt : null
+    timing.streamedAt = null
+    timing.endedAt = null
+  }
+
+  function noteStepStreamed(turn, messageID, at) {
+    if (!turn || typeof messageID !== "string" || !messageID) return
+    stepTiming(turn, messageID).streamedAt = at
+  }
+
+  function noteStepEnded(turn, messageID, at) {
+    if (!turn || typeof messageID !== "string" || !messageID) return
+    stepTiming(turn, messageID).endedAt = at
+  }
+
+  function addStepTokens(turn, tokens, messageID) {
     if (!turn || !isRecord(tokens)) return
+    if (typeof messageID === "string" && messageID) {
+      const timing = stepTiming(turn, messageID)
+      if (timing.counted) return
+      timing.counted = true
+      timing.outputTokens = numberOrNull(tokens.output) ?? 0
+      timing.reasoningTokens = numberOrNull(tokens.reasoning) ?? 0
+      timing.agentKey = turn.agent ?? "unknown"
+    } else {
+      // A step without an assistant message id cannot be matched to a start or
+      // streamed boundary. It still counts as a step, but it makes the timing
+      // incomplete instead of silently sharing another step's duration.
+      turn.untimedSteps += 1
+    }
     const output = numberOrNull(tokens.output)
     const reasoning = numberOrNull(tokens.reasoning)
     turn.stepCount += 1
@@ -1269,6 +1364,40 @@ function createState(rawOptions, context = {}) {
     if (reasoning !== null) stats.reasoningTokens += reasoning
   }
 
+  // Sum the provider-active duration of every step whose tokens are counted.
+  // A complete result needs a positive duration for *every* counted step: dividing
+  // all tokens by the one step that happened to be timed is how a partial
+  // denominator turns into a flattering number.
+  function stepTimingTotal(turn) {
+    let total = 0
+    let counted = 0
+    let timed = 0
+    let allStreamed = true
+    for (const timing of turn.stepTimings.values()) {
+      if (!timing.counted) continue
+      counted += 1
+      const start = timing.startedAt
+      if (start === null) continue
+      // `step.streamed` is the provider's response-body boundary and comes before
+      // tool settlement. `step.ended` is the fallback for an older server that
+      // did not send it, but it can include the time a tool took to settle.
+      const streamedUsable = timing.streamedAt !== null && (timing.endedAt === null || timing.streamedAt <= timing.endedAt)
+      const end = streamedUsable ? timing.streamedAt : timing.endedAt
+      if (end === null || end <= start) continue
+      total += end - start
+      timed += 1
+      if (!streamedUsable) allStreamed = false
+    }
+    counted += turn.untimedSteps
+    return {
+      total,
+      counted,
+      timed,
+      allStreamed,
+      complete: counted > 0 && timed === counted && total > 0,
+    }
+  }
+
   function readUsageTokens(value) {
     const tokens = value?.tokens
     if (!isRecord(tokens)) return null
@@ -1278,22 +1407,23 @@ function createState(rawOptions, context = {}) {
     return { output: output ?? 0, reasoning: reasoning ?? 0 }
   }
 
-  function spanTotal(turn) {
+  function spanStats(turn) {
     let total = 0
     let count = 0
     for (const span of turn.spans.values()) {
+      let width = 0
       // Banked stretches count even when the live one has no width: a stream that
       // was interrupted and never resumed still streamed before the gap.
-      if (Number.isFinite(span.total) && span.total > 0) {
-        total += span.total
-        count += 1
-      }
+      if (Number.isFinite(span.total) && span.total > 0) width += span.total
       if (Number.isFinite(span.first) && Number.isFinite(span.last) && span.last > span.first) {
-        total += span.last - span.first
+        width += span.last - span.first
+      }
+      if (width > 0) {
+        total += width
         count += 1
       }
     }
-    return count > 0 ? total : null
+    return { total, count }
   }
 
   function tokenCounts(turn) {
@@ -1383,13 +1513,16 @@ function createState(rawOptions, context = {}) {
     // The rate is taken from this session's own turns only. Tokens a subagent
     // contributed are in `generatedTokens` above for the totals, but they have no
     // time of their own on this session, so they must not reach the denominator.
-    if (Number.isFinite(record.generatedTokens) && record.generatedTokens > 0) totals.ownGeneratedTokens += record.generatedTokens
-    if (Number.isFinite(record.activeStreamMs) && record.activeStreamMs > 0) totals.ownActiveStreamMs += record.activeStreamMs
+    if ((numberOrNull(record.rateMetric) ?? 0) >= RATE_METRIC) {
+      if (Number.isFinite(record.generatedTokens) && record.generatedTokens > 0) totals.ownGeneratedTokens += record.generatedTokens
+      if (Number.isFinite(record.activeStreamMs) && record.activeStreamMs > 0) totals.ownActiveStreamMs += record.activeStreamMs
+      totals.tokensPerSecond = totals.ownActiveStreamMs > 0 && totals.ownGeneratedTokens > 0
+        ? totals.ownGeneratedTokens / (totals.ownActiveStreamMs / 1000)
+        : totals.tokensPerSecond
+      pushRecentRate(totals, numberOrNull(record.tokensPerSecond) ?? NaN)
+    }
     totals.revision += 1
-    totals.tokensPerSecond = totals.ownActiveStreamMs > 0 && totals.ownGeneratedTokens > 0
-      ? totals.ownGeneratedTokens / (totals.ownActiveStreamMs / 1000)
-      : totals.tokensPerSecond
-    pushRecentRate(totals, numberOrNull(record.tokensPerSecond) ?? NaN)
+    totals.rateMetric = RATE_METRIC
     totals.updatedAt = record.completedAt
     // Eviction is by least recently updated, not least recently created, so an
     // active long-running session is not dropped while an idle newer one stays.
@@ -1533,7 +1666,9 @@ function createState(rawOptions, context = {}) {
 
     const tokens = tokenCounts(turn)
     const generatedTokens = tokens.output === null ? null : tokens.output + (tokens.reasoning ?? 0)
-    const measuredStreamMs = spanTotal(turn)
+    const spans = spanStats(turn)
+    const measuredStreamMs = spans.count > 0 ? spans.total : null
+    const stepTiming = stepTimingTotal(turn)
     const firstToLastMs = turn.firstTokenAt === null || turn.lastTextAt === null
       ? null
       : turn.lastTextAt - turn.firstTokenAt
@@ -1542,17 +1677,30 @@ function createState(rawOptions, context = {}) {
       : turn.lastAnyAt !== null
         ? turn.lastAnyAt - turn.startedAt
         : null
-    // A response that arrives in one piece has a stream span of zero, so it used
-    // to show no rate at all — the quick replies a person most wants to see. When
-    // the whole response is a single message there is no tool execution to leave
-    // out of the denominator, so the wall time of that one message is the same
-    // quantity and is used instead. The step count has to agree: a turn that ran
-    // tools has step tokens whose generation is not inside that wall time at all,
-    // and dividing them by it is how a rate nobody could defend gets printed.
+    // The step's own boundaries are the honest denominator. Deltas are delivery
+    // events, and a provider that sends one final chunk (or a few bursty ones)
+    // can produce a span of a few milliseconds for a reply that took seconds. The
+    // step boundaries come from OpenCode itself and cover every token the step
+    // reported, so they are preferred whenever every counted step has one.
+    //
+    // The delta span is kept as a fallback for older servers and for turns whose
+    // step tokens are unavailable, but only when it covers every counted step.
+    // A partial span must never be divided into all of a turn's tokens.
     const singleMessage = turn.assistantMessageIDs.size <= 1 && turn.stepCount <= 1
-    let activeStreamMs = measuredStreamMs
-    let rateSource = measuredStreamMs !== null ? "stream-span" : "unavailable"
-    if (activeStreamMs === null && singleMessage) {
+    let activeStreamMs = null
+    let rateSource = "unavailable"
+    if (stepTiming.complete) {
+      activeStreamMs = stepTiming.total
+      rateSource = stepTiming.allStreamed ? "step-provider" : "step-ended"
+    } else if (turn.stepCount > 0 && spans.count >= turn.stepCount && measuredStreamMs !== null) {
+      activeStreamMs = measuredStreamMs
+      rateSource = "stream-span"
+    } else if (singleMessage) {
+      // A response that arrives in one piece has a stream span of zero, so it
+      // used to show no rate at all — the quick replies a person most wants to
+      // see. When the whole response is a single message there is no tool
+      // execution to leave out of the denominator, so the wall time of that one
+      // message is the same quantity and is used instead.
       if (firstToLastMs !== null && firstToLastMs > 0) {
         activeStreamMs = firstToLastMs
         rateSource = "first-to-last"
@@ -1580,6 +1728,11 @@ function createState(rawOptions, context = {}) {
       firstToLastMs,
       totalMs,
       activeStreamMs,
+      streamSpanMs: measuredStreamMs,
+      stepTimingMs: stepTiming.total,
+      stepTimingCount: stepTiming.timed,
+      stepTimingComplete: stepTiming.complete,
+      rateMetric: RATE_METRIC,
       characterCount: turn.characterCount,
       reasoningCharacterCount: turn.reasoningCharacterCount,
       outputTokens: tokens.output,
@@ -1746,6 +1899,7 @@ function createState(rawOptions, context = {}) {
       const turn = ensureTurn(sessionID, value.assistantMessageID, stepStartedAt ?? receivedAt, "step")
       if (!turn) return
       noteAssistantMessage(turn, value.assistantMessageID)
+      noteStepStarted(turn, value.assistantMessageID, stepStartedAt)
       setMetadata(turn, { model: value.model, agent: value.agent })
       if (!turn.hasEvidence && turn.startSource !== "execution" && stepStartedAt !== null) {
         turn.startedAt = Math.max(turn.startedAt, stepStartedAt)
@@ -1753,12 +1907,20 @@ function createState(rawOptions, context = {}) {
       }
       return
     }
+    if (type === "session.step.streamed") {
+      const turn = ensureTurn(sessionID, value.assistantMessageID, receivedAt, "step")
+      if (!turn) return
+      noteAssistantMessage(turn, value.assistantMessageID)
+      noteStepStreamed(turn, value.assistantMessageID, receivedAt)
+      return
+    }
     if (type === "session.step.ended" || type === "session.step.failed") {
       const turn = ensureTurn(sessionID, value.assistantMessageID, receivedAt, "step")
       if (!turn) return
       noteAssistantMessage(turn, value.assistantMessageID)
       setMetadata(turn, { model: value.model, agent: value.agent })
-      addStepTokens(turn, value.tokens)
+      noteStepEnded(turn, value.assistantMessageID, receivedAt)
+      addStepTokens(turn, value.tokens, value.assistantMessageID)
       return
     }
     if (type === "session.text.started") {
@@ -1782,7 +1944,7 @@ function createState(rawOptions, context = {}) {
       const turn = ensureTurn(sessionID, value.assistantMessageID, receivedAt, "text")
       if (!turn) return
       noteAssistantMessage(turn, value.assistantMessageID)
-      appendSnapshot(turn, snapshotKey(value), value.text, receivedAt)
+      appendSnapshot(turn, snapshotKey(value), value.text, receivedAt, value.assistantMessageID)
       return
     }
     if (type === "session.reasoning.started" || type === "session.reasoning.ended") {
@@ -1790,6 +1952,7 @@ function createState(rawOptions, context = {}) {
       const turn = ensureTurn(sessionID, value.assistantMessageID, receivedAt, "reasoning")
       if (!turn) return
       noteAssistantMessage(turn, value.assistantMessageID)
+      if (type === "session.reasoning.ended") updateSpan(turn, value.assistantMessageID, receivedAt)
       return
     }
     if (type === "session.reasoning.delta") {

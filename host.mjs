@@ -28,6 +28,10 @@ import { pathToFileURL } from "node:url"
 import { PORT, rendererReady, serve } from "./readout.mjs"
 
 const TOTALS_FILE = join(tmpdir(), "opencode-latency-monitor", "session-totals.json")
+// Snapshots written before the step-time denominator do not carry this marker.
+// Their rate is a different quantity, so the host does not serve it while waiting
+// for the plugin to migrate the file.
+const RATE_METRIC = 2
 
 // The shape the window reads, matching the plugin's own `totalsFor`. Only these
 // fields are sent: everything else stays in the plugin's storage.
@@ -38,12 +42,13 @@ export function readTotals(sessionID) {
     const record = JSON.parse(readFileSync(TOTALS_FILE, "utf8"))
     const totals = record?.sessions?.[answer.sessionID]
     if (totals) {
+      const rated = (Number(totals.rateMetric) || 0) >= RATE_METRIC
       answer.totals = {
         turns: totals.turns,
         steps: totals.steps,
         outputTokens: totals.outputTokens,
-        tokensPerSecond: totals.tokensPerSecond,
-        recentRates: [...(totals.recentRates ?? [])],
+        tokensPerSecond: rated ? totals.tokensPerSecond : null,
+        recentRates: rated ? [...(totals.recentRates ?? [])] : [],
         subagentSteps: totals.subagentSteps,
         updatedAt: totals.updatedAt,
       }

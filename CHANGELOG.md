@@ -59,7 +59,7 @@ here.
 
 ### Measured
 
-- 532 checks, up from 494.
+- 535 checks, up from 494.
 
 ## [0.2.2] - 2026-11-03
 

@@ -1543,6 +1543,7 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
     envelope("session.execution.started", { sessionID: retryScheduledSession }, t),
     envelope("session.step.started", { sessionID: retryScheduledSession, assistantMessageID: "msg_retry", started: t + 10 }, t + 10),
     envelope("session.step.streamed", { sessionID: retryScheduledSession, assistantMessageID: "msg_retry" }, t + 1000),
+    envelope("session.step.ended", { sessionID: retryScheduledSession, assistantMessageID: "msg_retry", tokens: { output: 100 } }, t + 1000),
     envelope("session.retry.scheduled", { sessionID: retryScheduledSession, assistantMessageID: "msg_retry", attempt: 1 }, t + 1500),
     envelope("session.step.started", { sessionID: retryScheduledSession, assistantMessageID: "msg_retry", started: t + 2000 }, t + 2000),
     envelope("session.step.streamed", { sessionID: retryScheduledSession, assistantMessageID: "msg_retry" }, t + 3000),
@@ -1568,6 +1569,43 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
   const late = await waitForRecord(lateStorage, (item) => item.sessionID === lateEndedSession)
   check("a late success does not cancel a failed retry", late.stepCount === 1 && late.activeStreamMs === 1000 && Math.abs((late.tokensPerSecond ?? 0) - 10) < 0.01, JSON.stringify([late.stepCount, late.activeStreamMs, late.tokensPerSecond]))
   lateCleanup()
+}
+
+// 56. A retry can start while an old attempt's terminal is still in flight. The
+// old terminal's tokens must not be paired with the new attempt's short interval.
+{
+  const overlapSession = `ses_retryoverlap${unique}`
+  const t = base
+  const { storage, cleanup } = await run([
+    envelope("session.execution.started", { sessionID: overlapSession }, t),
+    envelope("session.step.started", { sessionID: overlapSession, assistantMessageID: "msg_overlap", started: t + 100 }, t + 100),
+    envelope("session.step.streamed", { sessionID: overlapSession, assistantMessageID: "msg_overlap" }, t + 200),
+    envelope("session.retry.scheduled", { sessionID: overlapSession, assistantMessageID: "msg_overlap", attempt: 1 }, t + 400),
+    envelope("session.step.started", { sessionID: overlapSession, assistantMessageID: "msg_overlap", started: t + 500 }, t + 500),
+    envelope("session.step.ended", { sessionID: overlapSession, assistantMessageID: "msg_overlap", tokens: { output: 100 } }, t + 501),
+    envelope("session.step.streamed", { sessionID: overlapSession, assistantMessageID: "msg_overlap" }, t + 600),
+    envelope("session.step.ended", { sessionID: overlapSession, assistantMessageID: "msg_overlap", tokens: { output: 10 } }, t + 1000),
+    envelope("session.execution.succeeded", { sessionID: overlapSession }, t + 1100),
+  ])
+  const record = await waitForRecord(storage, (item) => item.sessionID === overlapSession)
+  check("a late old terminal does not become the new attempt", record.generatedTokens === 10 && Math.abs((record.tokensPerSecond ?? 0) - 100) < 0.01, JSON.stringify([record.generatedTokens, record.tokensPerSecond]))
+  check("the new provider interval is the denominator", record.activeStreamMs === 100 && record.rateSource === "step-provider", JSON.stringify([record.activeStreamMs, record.rateSource]))
+  cleanup()
+
+  const noStreamSession = `ses_retrynostream${unique}`
+  const { storage: noStreamStorage, cleanup: noStreamCleanup } = await run([
+    envelope("session.execution.started", { sessionID: noStreamSession }, t),
+    envelope("session.step.started", { sessionID: noStreamSession, assistantMessageID: "msg_nostream", started: t + 100 }, t + 100),
+    envelope("session.step.streamed", { sessionID: noStreamSession, assistantMessageID: "msg_nostream" }, t + 200),
+    envelope("session.retry.scheduled", { sessionID: noStreamSession, assistantMessageID: "msg_nostream", attempt: 1 }, t + 400),
+    envelope("session.step.started", { sessionID: noStreamSession, assistantMessageID: "msg_nostream", started: t + 500 }, t + 500),
+    envelope("session.step.ended", { sessionID: noStreamSession, assistantMessageID: "msg_nostream", tokens: { output: 100 } }, t + 501),
+    envelope("session.step.ended", { sessionID: noStreamSession, assistantMessageID: "msg_nostream", tokens: { output: 10 } }, t + 1000),
+    envelope("session.execution.succeeded", { sessionID: noStreamSession }, t + 1100),
+  ])
+  const noStream = await waitForRecord(noStreamStorage, (item) => item.sessionID === noStreamSession)
+  check("a retry with no provider boundary is unavailable", noStream.tokensPerSecond === null && noStream.rateSource === "unavailable", JSON.stringify([noStream.tokensPerSecond, noStream.rateSource]))
+  noStreamCleanup()
 }
 
 // A subagent runs as a child session, so its events carry the child's id and the

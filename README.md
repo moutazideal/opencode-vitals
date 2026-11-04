@@ -294,13 +294,14 @@ No estimates, no invented numbers. Every value is read from OpenCode's own event
 | --- | --- |
 | **turns** | Responses completed in this session. |
 | **steps** | Model steps across those responses, so a response that called tools five times is not mistaken for a fast one. |
-| **tok/s** | `generated tokens ÷ provider-active time`, where generated tokens are output plus reasoning tokens, and provider-active time is the sum of each step's own `step.started` → `step.streamed` duration. Tool executions between steps stay **out** of the denominator. |
+| **tok/s** | `generated tokens ÷ streaming time`, where generated tokens are output plus reasoning tokens, and streaming time runs from the first live token of each step to that step's provider response-body end. The wait before the first token (TTFT/prefill) and tool executions between steps stay **out** of the denominator. |
 
 How the denominator is chosen, and what each record says about it (`rateSource`):
 
 | `rateSource` | The time used |
 | --- | --- |
-| `step-provider` | Every counted step has a request-dispatch time and a provider response-body boundary (`session.step.started` → `session.step.streamed`). This is the preferred denominator: it includes time to first token, excludes tool execution, and covers every step, including a failed step whose token record is absent. |
+| `step-stream` | Every counted step had a live token and a provider response-body boundary. The time is from its first live delta to that boundary: this is the streaming speed, with TTFT/prefill excluded. |
+| `step-provider` | A step arrived atomically, so there is no first live token to subtract. Its provider interval (`step.started` → `step.streamed`) is used instead, which includes TTFT for that step. Tool execution is still excluded. |
 | `step-ended` | At least one step had no `step.streamed`, so its `session.step.ended` time was used instead. That boundary can include time a tool took to settle. |
 | `unavailable` | No honest denominator exists — a multi-step response where only some steps have timing, a step that restarted (retries carry no attempt id), or a turn with no token record. `tok/s` stays `–` rather than dividing all tokens by a partial time. |
 
@@ -308,18 +309,19 @@ What counts as model time, and what does not:
 
 | Measured as model time | Not measured |
 | --- | --- |
-| A step's provider-active interval (`step.started` → `step.streamed`) | Running a tool (`session.tool.called`/`success`), however fast or slow |
-| Text and thinking the step produced | Waiting in a queue, compaction, synthetic items |
-| The model writing a tool call's arguments | Time between steps, including tool execution |
+| A step's first live token through its provider body end | Running a tool (`session.tool.called`/`success`), however fast or slow |
+| Text, thinking and tool-call arguments the step produced | Waiting before the first token (TTFT/prefill), queue, compaction, synthetic items |
+|  | Time between steps, including tool execution |
 
 A step's token count includes the tokens it spends writing a tool call, so the time spent writing
-them is inside that step's provider-active interval. Skipping it used to print `4686 tok/s` on a real
-turn whose only visible text was 80 characters.
+them is inside that step's streaming interval. Skipping it used to print `4686 tok/s` on a real turn
+whose only visible text was 80 characters.
 
-Deltas are not a clock. A provider that sends one final chunk, or a few bursty chunks, can spend
-seven seconds generating a reply while delivering it in six milliseconds of events. Delta spans are
-kept only as diagnostics (`streamSpanMs`); they are never used as a divisor. A silence longer than
-30 seconds inside a diagnostic span is treated as a dropped connection and restarts the span.
+A provider that sends one final chunk has no live first token, so it cannot have a streaming
+interval; the provider interval is used and labelled `step-provider`. A provider that sends a few
+bursty deltas still has a first live token, and the endpoint is its provider boundary, so the
+interval cannot collapse to the few milliseconds between those deltas. Delta-to-delta spans are kept
+only as diagnostics (`streamSpanMs`); they are never used as a divisor.
 
 A response with no honest rate still counts in turns, steps and tokens, but its tokens do not enter
 the session average — there is no time to divide them by. Session totals are replaced as a whole

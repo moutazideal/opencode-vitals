@@ -88,12 +88,12 @@ const RECENT_RATE_COUNT = 1
 // snapshots carry a rate measured the old way; their rate inputs are reset on
 // load instead of being averaged with the new definition. Their turns, steps and
 // tokens still carry over.
-const RATE_METRIC = 2
+const RATE_METRIC = 3
 // Only denominators that measure the model's own work belong in a rate.
 // `stream-span` and `first-to-last` were delivery-event spans; a provider that
 // batches output can make them a few milliseconds wide. They are useful as
 // diagnostics, never as a divisor.
-const RATE_SOURCES = new Set(["step-provider", "step-ended"])
+const RATE_SOURCES = new Set(["step-stream", "step-provider", "step-ended"])
 // Mirrors SUBAGENT_FIELDS in bar.py: the delegated-work counters travel with the
 // snapshot, so a bar from another version still keeps them.
 const SUBAGENT_FIELDS = ["subagentTurns", "subagentSteps"]
@@ -1131,6 +1131,9 @@ function createState(rawOptions, context = {}) {
       // dispatch time, and step.streamed is emitted when the provider's response
       // body ends, before any tool starts running.
       stepTimings: new Map(),
+      // First live delta by assistant message. Kept apart from stepTimings so a
+      // text-only turn with no step events does not look like a timed step.
+      liveOutputs: new Map(),
       untimedSteps: 0,
       stepCount: 0,
       stepOutputTokens: 0,
@@ -1270,6 +1273,7 @@ function createState(rawOptions, context = {}) {
     turn.snapshotLengths.set(key, (turn.snapshotLengths.get(key) ?? 0) + characters)
     recordTextDelta(turn, delta, receivedAt)
     updateSpan(turn, value.assistantMessageID, receivedAt)
+    noteStepLiveOutput(turn, value.assistantMessageID, receivedAt)
   }
 
   function consumeReasoningDelta(turn, value, receivedAt) {
@@ -1281,6 +1285,7 @@ function createState(rawOptions, context = {}) {
     turn.reasoningDeltaCount += 1
     turn.reasoningCharacterCount += [...delta].length
     updateSpan(turn, value.assistantMessageID, receivedAt)
+    noteStepLiveOutput(turn, value.assistantMessageID, receivedAt)
   }
 
   // The model writing out a tool call's arguments. These events carry the same
@@ -1307,6 +1312,7 @@ function createState(rawOptions, context = {}) {
     }
     if (delta.length > 0) {
       turn.toolArgDeltaCount += 1
+      noteStepLiveOutput(turn, value.assistantMessageID, receivedAt)
     }
     updateSpan(turn, value.assistantMessageID, receivedAt)
   }
@@ -1314,7 +1320,7 @@ function createState(rawOptions, context = {}) {
   function stepTiming(turn, messageID) {
     let timing = turn.stepTimings.get(messageID)
     if (!timing) {
-      timing = { startedAt: null, streamedAt: null, endedAt: null, terminalAt: null, counted: false, failed: false, retryScheduled: false, awaitingStream: false, retried: false, hasTokenRecord: false, outputTokens: 0, reasoningTokens: 0, agentKey: null }
+      timing = { startedAt: null, streamedAt: null, endedAt: null, terminalAt: null, firstLiveOutputAt: turn.liveOutputs.get(messageID) ?? null, counted: false, failed: false, retryScheduled: false, awaitingStream: false, retried: false, hasTokenRecord: false, outputTokens: 0, reasoningTokens: 0, agentKey: null }
       turn.stepTimings.set(messageID, timing)
     }
     return timing
@@ -1349,6 +1355,8 @@ function createState(rawOptions, context = {}) {
       subtractStepStats(turn, timing)
       timing.streamedAt = null
       timing.endedAt = null
+      timing.firstLiveOutputAt = null
+      turn.liveOutputs.delete(messageID)
       timing.failed = false
       timing.retryScheduled = false
       // Step events carry no attempt id. Once a step restarts, an old terminal
@@ -1394,6 +1402,18 @@ function createState(rawOptions, context = {}) {
   function noteRetryScheduled(turn, messageID) {
     if (!turn || typeof messageID !== "string" || !messageID) return
     stepTiming(turn, messageID).retryScheduled = true
+  }
+
+  // The first live delta is the model's first generated token. A final
+  // `text.ended` snapshot is not live: it may carry a whole reply that was
+  // generated before the first event the plugin saw.
+  function noteStepLiveOutput(turn, messageID, at) {
+    if (!turn || typeof messageID !== "string" || !messageID) return
+    const previous = turn.liveOutputs.get(messageID)
+    const first = previous === undefined ? at : Math.min(previous, at)
+    turn.liveOutputs.set(messageID, first)
+    const timing = turn.stepTimings.get(messageID)
+    if (timing) timing.firstLiveOutputAt = timing.firstLiveOutputAt === null ? first : Math.min(timing.firstLiveOutputAt, first)
   }
 
   function addStepTokens(turn, tokens, messageID, at) {
@@ -1446,14 +1466,17 @@ function createState(rawOptions, context = {}) {
     if (reasoning !== null) stats.reasoningTokens += reasoning
   }
 
-  // Sum the provider-active duration of every step whose tokens are counted.
-  // A complete result needs a positive duration for *every* counted step: dividing
-  // all tokens by the one step that happened to be timed is how a partial
-  // denominator turns into a flattering number.
+  // Sum the model's streaming time for every step whose tokens are counted.
+  // When a live delta exists, start at that first token: the wait before it is
+  // prefill/TTFT, not generation. When a step arrived atomically, there is no
+  // first token to subtract, so its provider interval is the honest fallback.
+  // A complete result needs a positive duration for *every* counted step.
   function stepTimingTotal(turn) {
     let total = 0
+    let providerTotal = 0
     let counted = 0
     let timed = 0
+    let liveSteps = 0
     let allStreamed = true
     let uncountedBoundary = false
     for (const timing of turn.stepTimings.values()) {
@@ -1485,15 +1508,31 @@ function createState(rawOptions, context = {}) {
         (timing.endedAt === null || timing.streamedAt <= timing.endedAt)
       const end = streamedUsable ? timing.streamedAt : timing.endedAt
       if (end === null || end <= start) continue
-      total += end - start
+      const providerMs = end - start
+      providerTotal += providerMs
+      const liveStart = timing.firstLiveOutputAt !== null &&
+        timing.firstLiveOutputAt >= start &&
+        timing.firstLiveOutputAt < end
+        ? timing.firstLiveOutputAt
+        : null
+      if (liveStart !== null) {
+        total += end - liveStart
+        liveSteps += 1
+      } else {
+        // No live token was seen (an atomic reply, or an older event shape):
+        // provider time is the only honest duration left.
+        total += providerMs
+      }
       timed += 1
       if (!streamedUsable) allStreamed = false
     }
     counted += turn.untimedSteps
     return {
       total,
+      providerTotal,
       counted,
       timed,
+      liveSteps,
       allStreamed,
       complete: counted > 0 && timed === counted && !uncountedBoundary && total > 0,
     }
@@ -1815,7 +1854,11 @@ function createState(rawOptions, context = {}) {
     let rateSource = "unavailable"
     if (stepTiming.complete) {
       activeStreamMs = stepTiming.total
-      rateSource = stepTiming.allStreamed ? "step-provider" : "step-ended"
+      rateSource = stepTiming.liveSteps === stepTiming.counted
+        ? "step-stream"
+        : stepTiming.allStreamed
+          ? "step-provider"
+          : "step-ended"
     }
     if (generatedTokens === null) {
       // A denominator without a token count is not a rate, and must not be
@@ -1843,8 +1886,10 @@ function createState(rawOptions, context = {}) {
       totalMs,
       activeStreamMs,
       streamSpanMs: measuredStreamMs,
-      stepTimingMs: stepTiming.total,
+      stepTimingMs: stepTiming.providerTotal,
+      streamTimingMs: stepTiming.total,
       stepTimingCount: stepTiming.timed,
+      stepLiveCount: stepTiming.liveSteps,
       stepTimingComplete: stepTiming.complete,
       rateMetric: RATE_METRIC,
       characterCount: turn.characterCount,

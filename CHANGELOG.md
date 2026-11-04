@@ -4,6 +4,29 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.5] - 2026-11-04
+
+The rate is the speed you watch again, not the model's total latency.
+
+### Fixed
+
+- **`tok/s` included time to first token.** 0.2.4 divided tokens by the whole
+  provider interval, so a reply that streamed at ~194 tok/s after a 3.5-second
+  wait read as 108 tok/s. The denominator now starts at the first live delta and
+  ends at the provider response-body boundary. TTFT/prefill is excluded, while
+  tool execution between steps stays excluded.
+- A provider that sends one final chunk has no live first token, so its provider
+  interval is still used and labelled `step-provider`. The rate cannot collapse
+  to the few milliseconds between bursty deltas because the endpoint is the
+  provider boundary, not the last delta.
+- `rateMetric` is now 3. Snapshots written by 0.2.4 used the TTFT-inclusive
+  denominator, so their rates are dropped on load instead of being mixed with
+  the streaming ones. Turns, steps and tokens are kept.
+
+### Measured
+
+- 535 checks, unchanged from 0.2.4.
+
 ## [0.2.4] - 2026-11-04
 
 A rate is measured from the step's own provider-active time, not from how

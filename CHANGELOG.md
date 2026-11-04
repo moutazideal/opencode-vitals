@@ -24,8 +24,8 @@ here.
 - **Delta spans are never a denominator.** A missing `step.started` used to fall
   back to the first-to-last delta gap and could recreate the exact 117,666 tok/s
   record. Delta spans are now diagnostics only (`streamSpanMs`). With incomplete
-  step timing, only a genuinely single-message turn falls back to its wall time;
-  a multi-step turn says `unavailable`.
+  step timing the record says `unavailable`; there is no wall-clock fallback to
+  turn a mid-turn join into a number.
 - **A failed step with no token record no longer disappears.** Its provider time
   is included with zero/known tokens, and the host's context can still supply the
   token count. A tokenless step beside a successful one can no longer make the
@@ -52,14 +52,14 @@ here.
 ### Changed
 
 - `session.step.streamed` is a measured boundary now, not an ignored event.
-- `rateSource` is `step-provider`, `step-ended`, `single-message-total` or
-  `unavailable`. `stream-span` and `first-to-last` were removed as rate sources.
+- `rateSource` is `step-provider`, `step-ended` or `unavailable`. `stream-span`,
+  `first-to-last` and `single-message-total` were removed as rate sources.
 - Test fixtures grew burst-reply, tool-settlement, partial-timing, tokenless-step,
   plausible-legacy-rate, null-rate and host-legacy regressions.
 
 ### Measured
 
-- 514 checks, up from 494.
+- 527 checks, up from 494.
 
 ## [0.2.2] - 2026-11-03
 

@@ -302,7 +302,6 @@ How the denominator is chosen, and what each record says about it (`rateSource`)
 | --- | --- |
 | `step-provider` | Every counted step has a request-dispatch time and a provider response-body boundary (`session.step.started` → `session.step.streamed`). This is the preferred denominator: it includes time to first token, excludes tool execution, and covers every step, including a failed step whose token record is absent. |
 | `step-ended` | At least one step had no `step.streamed`, so its `session.step.ended` time was used instead. That boundary can include time a tool took to settle. |
-| `single-message-total` | Step timing is incomplete, but the whole turn is a single message: its own wall time is used. A delta span is never the denominator. |
 | `unavailable` | No honest denominator exists — for example a multi-step response where only some steps have timing. `tok/s` stays `–` rather than dividing all tokens by a partial time. |
 
 What counts as model time, and what does not:
@@ -619,7 +618,7 @@ To install a copy of the checkout instead, drop the `--link`. To put it somewher
 ### Development
 
 ```bash
-npm test                 # 514 checks
+npm test                 # 527 checks
 npm run test:compat      # the compatibility check's own logic
 npm run compat           # this plugin against the pinned OpenCode API
 node selftest.mjs        # can this machine show the readout?

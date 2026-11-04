@@ -93,7 +93,7 @@ const RATE_METRIC = 2
 // `stream-span` and `first-to-last` were delivery-event spans; a provider that
 // batches output can make them a few milliseconds wide. They are useful as
 // diagnostics, never as a divisor.
-const RATE_SOURCES = new Set(["step-provider", "step-ended", "single-message-total"])
+const RATE_SOURCES = new Set(["step-provider", "step-ended"])
 // Mirrors SUBAGENT_FIELDS in bar.py: the delegated-work counters travel with the
 // snapshot, so a bar from another version still keeps them.
 const SUBAGENT_FIELDS = ["subagentTurns", "subagentSteps"]
@@ -1135,6 +1135,10 @@ function createState(rawOptions, context = {}) {
       stepCount: 0,
       stepOutputTokens: 0,
       stepReasoningTokens: 0,
+      // A step can report zero tokens explicitly, which is different from a
+      // step that reported no token record at all. Only the latter may use the
+      // host context as a fallback.
+      hasStepTokenRecord: false,
       agentStats: new Map(),
       messageOutputTokens: null,
       usageBaseline: null,
@@ -1314,7 +1318,7 @@ function createState(rawOptions, context = {}) {
   function stepTiming(turn, messageID) {
     let timing = turn.stepTimings.get(messageID)
     if (!timing) {
-      timing = { startedAt: null, streamedAt: null, endedAt: null, counted: false, outputTokens: 0, reasoningTokens: 0, agentKey: null }
+      timing = { startedAt: null, streamedAt: null, endedAt: null, counted: false, failed: false, outputTokens: 0, reasoningTokens: 0, agentKey: null }
       turn.stepTimings.set(messageID, timing)
     }
     return timing
@@ -1341,12 +1345,16 @@ function createState(rawOptions, context = {}) {
   function noteStepStarted(turn, messageID, startedAt) {
     if (!turn || typeof messageID !== "string" || !messageID) return
     const timing = stepTiming(turn, messageID)
-    // Only a real retry starts the message again. A redelivered start before the
-    // step has finished must not erase a boundary that already arrived.
-    if (timing.counted || timing.endedAt !== null) {
+    // Only a step that actually failed may start again. A redelivered start
+    // before the terminal, or a stray start after success, must not erase
+    // tokens or boundaries that already arrived.
+    if (timing.failed) {
       subtractStepStats(turn, timing)
       timing.streamedAt = null
       timing.endedAt = null
+      timing.failed = false
+    } else if (timing.startedAt !== null || timing.counted || timing.streamedAt !== null || timing.endedAt !== null) {
+      return
     }
     timing.startedAt = Number.isFinite(startedAt) && startedAt > 0 ? startedAt : null
   }
@@ -1362,11 +1370,18 @@ function createState(rawOptions, context = {}) {
     // A redelivered terminal event must not stretch the denominator to a later
     // time. The first terminal boundary is the one that belongs to this attempt.
     timing.endedAt = timing.endedAt === null ? at : Math.min(timing.endedAt, at)
+    timing.failed = false
+  }
+
+  function noteStepFailed(turn, messageID) {
+    if (!turn || typeof messageID !== "string" || !messageID) return
+    stepTiming(turn, messageID).failed = true
   }
 
   function addStepTokens(turn, tokens, messageID) {
     if (!turn) return
     const record = isRecord(tokens) ? tokens : null
+    if (record) turn.hasStepTokenRecord = true
     if (typeof messageID === "string" && messageID) {
       const timing = stepTiming(turn, messageID)
       if (timing.counted) return
@@ -1410,15 +1425,24 @@ function createState(rawOptions, context = {}) {
     let counted = 0
     let timed = 0
     let allStreamed = true
+    let uncountedBoundary = false
     for (const timing of turn.stepTimings.values()) {
-      if (!timing.counted) continue
+      if (!timing.counted) {
+        // A step that started/streamed but never produced a terminal token record
+        // is an in-flight or interrupted step. Its known time cannot be paired
+        // with a token count, so the complete denominator is not available.
+        if (timing.startedAt !== null || timing.streamedAt !== null || timing.endedAt !== null) uncountedBoundary = true
+        continue
+      }
       counted += 1
       const start = timing.startedAt
       if (start === null) continue
       // `step.streamed` is the provider's response-body boundary and comes before
       // tool settlement. `step.ended` is the fallback for an older server that
       // did not send it, but it can include the time a tool took to settle.
-      const streamedUsable = timing.streamedAt !== null && (timing.endedAt === null || timing.streamedAt <= timing.endedAt)
+      const streamedUsable = timing.streamedAt !== null &&
+        timing.streamedAt > start &&
+        (timing.endedAt === null || timing.streamedAt <= timing.endedAt)
       const end = streamedUsable ? timing.streamedAt : timing.endedAt
       if (end === null || end <= start) continue
       total += end - start
@@ -1431,7 +1455,7 @@ function createState(rawOptions, context = {}) {
       counted,
       timed,
       allStreamed,
-      complete: counted > 0 && timed === counted && total > 0,
+      complete: counted > 0 && timed === counted && !uncountedBoundary && total > 0,
     }
   }
 
@@ -1468,7 +1492,7 @@ function createState(rawOptions, context = {}) {
     // Counting it as a step but treating its zero as the whole numerator loses
     // tokens the host may still know; fall through to the message/usage sources
     // when no step reported any tokens.
-    if (turn.stepCount > 0 && (turn.stepOutputTokens > 0 || turn.stepReasoningTokens > 0)) {
+    if (turn.stepCount > 0 && turn.hasStepTokenRecord) {
       return { output: turn.stepOutputTokens, reasoning: turn.stepReasoningTokens, source: "step" }
     }
     if (turn.messageOutputTokens !== null) {
@@ -1659,8 +1683,7 @@ function createState(rawOptions, context = {}) {
   }
 
   async function finishTurn(sessionID, ctx, completedAt, turn) {
-    const hasStepTokens = turn.stepOutputTokens > 0 || turn.stepReasoningTokens > 0
-    if (!hasStepTokens && typeof ctx?.session?.context === "function") {
+    if (!turn.hasStepTokenRecord && typeof ctx?.session?.context === "function") {
       try {
         // An API call into the host, so it gets a deadline: a call that never
         // answers must not hold this session's finish queue forever.
@@ -1730,21 +1753,16 @@ function createState(rawOptions, context = {}) {
     // token the step reported, so they are preferred whenever every counted step
     // has one.
     //
-    // If step timing is incomplete, only a genuinely single-message turn may fall
-    // back to its wall time. A delta span is never used as a denominator, and a
-    // multi-step turn with incomplete timing is genuinely unavailable.
-    const singleMessage = turn.assistantMessageIDs.size <= 1 && turn.stepCount <= 1
+    // Only a complete set of step boundaries is a denominator. A wall-clock
+    // fallback looks tempting for a one-piece reply, but when the plugin joined
+    // mid-turn that "wall time" is measured from the first delta it happened to
+    // see — the exact 6 ms span this release exists to remove. No step timing
+    // means no rate, not an invented one.
     let activeStreamMs = null
     let rateSource = "unavailable"
     if (stepTiming.complete) {
       activeStreamMs = stepTiming.total
       rateSource = stepTiming.allStreamed ? "step-provider" : "step-ended"
-    } else if (singleMessage && totalMs !== null && totalMs > 0) {
-      // A response that arrives in one piece has no measurable step boundary on
-      // an older server. Its wall time is the honest fallback: it includes time
-      // to first token, but it cannot be a few milliseconds wide.
-      activeStreamMs = totalMs
-      rateSource = "single-message-total"
     }
     const streamSeconds = activeStreamMs !== null && activeStreamMs > 0 ? activeStreamMs / 1000 : null
     const totalSeconds = totalMs !== null && totalMs > 0 ? totalMs / 1000 : null
@@ -1959,6 +1977,7 @@ function createState(rawOptions, context = {}) {
       noteAssistantMessage(turn, value.assistantMessageID)
       setMetadata(turn, { model: value.model, agent: value.agent })
       noteStepEnded(turn, value.assistantMessageID, receivedAt)
+      if (type === "session.step.failed") noteStepFailed(turn, value.assistantMessageID)
       addStepTokens(turn, value.tokens, value.assistantMessageID)
       return
     }

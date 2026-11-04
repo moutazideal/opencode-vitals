@@ -32,7 +32,7 @@ const TOTALS_FILE = join(tmpdir(), "opencode-latency-monitor", "session-totals.j
 // Their rate is a different quantity, so the host does not serve it while waiting
 // for the plugin to migrate the file.
 const RATE_METRIC = 2
-const RATE_SOURCES = new Set(["step-provider", "step-ended", "single-message-total"])
+const RATE_SOURCES = new Set(["step-provider", "step-ended"])
 const positiveRate = (value) => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null)
 
 // The shape the window reads, matching the plugin's own `totalsFor`. Only these

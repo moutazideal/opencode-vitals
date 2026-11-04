@@ -497,7 +497,9 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
   }
   const events = [
     envelope("session.execution.started", { sessionID: S }, base),
+    envelope("session.step.started", { sessionID: S, assistantMessageID: "msg_seed", started: base }, base),
     envelope("session.text.delta", { sessionID: S, assistantMessageID: "msg_seed", ordinal: 0, delta: "hi" }, base + 100),
+    envelope("session.step.streamed", { sessionID: S, assistantMessageID: "msg_seed" }, base + 100),
     envelope("session.step.ended", { sessionID: S, assistantMessageID: "msg_seed", tokens: { output: 10, reasoning: 0, cache: {} } }, base + 150),
     envelope("session.execution.succeeded", { sessionID: S }, base + 200),
   ]
@@ -511,9 +513,7 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
   // divided by a stream time from another: 510 tokens over 1100ms of stream.
   check("seeded totals keep stream", record.sessionTotals?.activeStreamMs === 1100, JSON.stringify(record.sessionTotals))
   check("seeded rate is one snapshot", Math.abs((record.sessionTotals?.tokensPerSecond ?? 0) - 510 / 1.1) < 0.01, JSON.stringify(record.sessionTotals))
-  // One message, one delta: no measured stream span, so the wall time of that
-  // single message is what the rate is taken from.
-  check("a one-piece answer still gets a rate", record.rateSource === "single-message-total" && record.tokensPerSecond > 0, JSON.stringify([record.rateSource, record.tokensPerSecond]))
+  check("a one-piece answer uses its provider step", record.rateSource === "step-provider" && Math.abs((record.tokensPerSecond ?? 0) - 100) < 0.01, JSON.stringify([record.rateSource, record.tokensPerSecond]))
   cleanup()
 }
 
@@ -979,7 +979,7 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
   const { storage, cleanup } = await run(events)
   const record = await waitForRecord(storage, (item) => item.sessionID === gapSession)
   check("the silence is not stream time", record.streamSpanMs === 1000, JSON.stringify(record.streamSpanMs))
-  check("a single message falls back to its wall time", record.rateSource === "single-message-total" && Math.abs((record.tokensPerSecond ?? 0) - 10 / 41.1) < 0.001, JSON.stringify([record.rateSource, record.tokensPerSecond]))
+  check("no step timing means no rate", record.rateSource === "unavailable" && record.tokensPerSecond === null, JSON.stringify([record.rateSource, record.tokensPerSecond]))
   check("the wall clock still sees the whole turn", record.totalMs >= 41_000, JSON.stringify(record.totalMs))
   cleanup()
 }
@@ -1091,13 +1091,14 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
   const t = base
   const events = [
     envelope("session.execution.started", { sessionID: toolSession }, t),
-    envelope("session.step.started", { sessionID: toolSession, assistantMessageID: "msg_tool", agent: "build" }, t + 10),
+    envelope("session.step.started", { sessionID: toolSession, assistantMessageID: "msg_tool", agent: "build", started: t + 10 }, t + 10),
     envelope("session.text.delta", { sessionID: toolSession, assistantMessageID: "msg_tool", ordinal: 0, delta: "Let me " }, t + 100),
     envelope("session.text.delta", { sessionID: toolSession, assistantMessageID: "msg_tool", ordinal: 0, delta: "check" }, t + 150),
     envelope("session.tool.input.started", { sessionID: toolSession, assistantMessageID: "msg_tool", id: "call_1", name: "bash" }, t + 200),
     envelope("session.tool.input.delta", { sessionID: toolSession, assistantMessageID: "msg_tool", id: "call_1", delta: '{"comm' }, t + 300),
     envelope("session.tool.input.delta", { sessionID: toolSession, assistantMessageID: "msg_tool", id: "call_1", delta: 'and":"ls"}' }, t + 900),
     envelope("session.tool.input.ended", { sessionID: toolSession, assistantMessageID: "msg_tool", id: "call_1", text: '{"command":"ls"}' }, t + 950),
+    envelope("session.step.streamed", { sessionID: toolSession, assistantMessageID: "msg_tool" }, t + 950),
     envelope("session.tool.called", { sessionID: toolSession, assistantMessageID: "msg_tool", id: "call_1", input: { command: "ls" }, executed: true, state: {} }, t + 1000),
     envelope("session.step.ended", { sessionID: toolSession, assistantMessageID: "msg_tool", tokens: { output: 200, reasoning: 0, cache: {} } }, t + 1200),
     envelope("session.execution.succeeded", { sessionID: toolSession }, t + 1300),
@@ -1106,11 +1107,11 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
   const record = await waitForRecord(storage, (item) => item.sessionID === toolSession)
   // Text streamed for 50ms, then the model wrote the call's arguments for
   // another 750ms. Both are the model generating, so both are in the span.
-  check("writing a tool call counts as model time", record.activeStreamMs === 950, JSON.stringify(record.activeStreamMs))
-  check("the rate is not the tokens divided by the text alone", Math.abs((record.tokensPerSecond ?? 0) - 200 / 0.95) < 0.01, JSON.stringify(record.tokensPerSecond))
+  check("writing a tool call counts as model time", record.activeStreamMs === 940, JSON.stringify(record.activeStreamMs))
+  check("the rate is not the tokens divided by the text alone", Math.abs((record.tokensPerSecond ?? 0) - 200 / 0.94) < 0.01, JSON.stringify(record.tokensPerSecond))
   check("the arguments are counted as characters", record.toolArgCharacters === 16 && record.toolArgDeltaCount === 2, JSON.stringify([record.toolArgCharacters, record.toolArgDeltaCount]))
   check("the text count stays text", record.characterCount === 12, JSON.stringify(record.characterCount))
-  check("characters per second covers what the model wrote", Math.abs((record.observedCharactersPerSecond ?? 0) - 28 / 0.95) < 0.01, JSON.stringify(record.observedCharactersPerSecond))
+  check("characters per second covers what the model wrote", Math.abs((record.observedCharactersPerSecond ?? 0) - 28 / 0.94) < 0.01, JSON.stringify(record.observedCharactersPerSecond))
   check("running the tool is not measured as model time", record.unknownEventTypes === "", JSON.stringify(record.unknownEventTypes))
   cleanup()
 }
@@ -1122,24 +1123,25 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
   const onlySession = `ses_onlytool${unique}`
   const events = [
     envelope("session.execution.started", { sessionID: onlySession }, base),
-    envelope("session.step.started", { sessionID: onlySession, assistantMessageID: "msg_only", agent: "build" }, base + 10),
+    envelope("session.step.started", { sessionID: onlySession, assistantMessageID: "msg_only", agent: "build", started: base + 10 }, base + 10),
     envelope("session.tool.input.delta", { sessionID: onlySession, assistantMessageID: "msg_only", id: "call_2", delta: '{"path":"a.txt"}' }, base + 100),
     envelope("session.tool.input.delta", { sessionID: onlySession, assistantMessageID: "msg_only", id: "call_2", delta: '{"more":true}' }, base + 600),
     envelope("session.tool.input.ended", { sessionID: onlySession, assistantMessageID: "msg_only", id: "call_2", text: '{"path":"a.txt","more":true}' }, base + 650),
+    envelope("session.step.streamed", { sessionID: onlySession, assistantMessageID: "msg_only" }, base + 650),
     envelope("session.step.ended", { sessionID: onlySession, assistantMessageID: "msg_only", tokens: { output: 150, reasoning: 0, cache: {} } }, base + 700),
     envelope("session.execution.succeeded", { sessionID: onlySession }, base + 800),
   ]
   const { storage, cleanup } = await run(events)
   const record = await waitForRecord(storage, (item) => item.sessionID === onlySession)
-  check("a tool call alone is model output", record.activeStreamMs === 650 && record.rateSource === "single-message-total", JSON.stringify([record.activeStreamMs, record.rateSource]))
-  check("a tool call alone gets a real rate", Math.abs((record.tokensPerSecond ?? 0) - 150 / 0.65) < 0.01, JSON.stringify(record.tokensPerSecond))
+  check("a tool call alone is model output", record.activeStreamMs === 640 && record.rateSource === "step-provider", JSON.stringify([record.activeStreamMs, record.rateSource]))
+  check("a tool call alone gets a real rate", Math.abs((record.tokensPerSecond ?? 0) - 150 / 0.64) < 0.01, JSON.stringify(record.tokensPerSecond))
   check("the first token is when the model started writing it", record.firstTokenMs === 100, JSON.stringify(record.firstTokenMs))
   check("no text was invented for it", record.characterCount === 0 && record.deltaCount === 0, JSON.stringify([record.characterCount, record.deltaCount]))
   cleanup()
 }
 
-// 43. The wall time of a single message is only a rate when that message is the
-// whole turn. A turn that ran tools gets no rate instead of a flattering one.
+// 43. A single timed step gets a provider rate. A multi-step turn with incomplete
+// step timing gets no rate instead of a flattering one.
 {
   const gateSession = `ses_gate${unique}`
   const multiStep = [
@@ -1160,14 +1162,15 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
   const singleSession = `ses_gateone${unique}`
   const singleStep = [
     envelope("session.execution.started", { sessionID: singleSession }, base),
-    envelope("session.step.started", { sessionID: singleSession, assistantMessageID: "msg_gateone", ordinal: 0 }, base + 10),
+    envelope("session.step.started", { sessionID: singleSession, assistantMessageID: "msg_gateone", started: base + 10 }, base + 10),
     envelope("session.text.delta", { sessionID: singleSession, assistantMessageID: "msg_gateone", ordinal: 0, delta: "one piece" }, base + 100),
+    envelope("session.step.streamed", { sessionID: singleSession, assistantMessageID: "msg_gateone" }, base + 150),
     envelope("session.step.ended", { sessionID: singleSession, assistantMessageID: "msg_gateone", tokens: { output: 40 } }, base + 150),
     envelope("session.execution.succeeded", { sessionID: singleSession }, base + 200),
   ]
   const single = await run(singleStep)
   const singleRecord = await waitForRecord(single.storage, (item) => item.sessionID === singleSession)
-  check("a one-piece one-step answer still gets its wall-clock rate", singleRecord.rateSource === "single-message-total" && singleRecord.activeStreamMs === 100, JSON.stringify([singleRecord.rateSource, singleRecord.activeStreamMs]))
+  check("a one-piece one-step answer uses its provider step", singleRecord.rateSource === "step-provider" && singleRecord.activeStreamMs === 140, JSON.stringify([singleRecord.rateSource, singleRecord.activeStreamMs]))
   single.cleanup()
 }
 
@@ -1180,7 +1183,9 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
     const at = base + index * 1000
     events.push(
       envelope("session.execution.started", { sessionID: recentSession }, at),
+      envelope("session.step.started", { sessionID: recentSession, assistantMessageID: `msg_r${index}`, started: at }, at),
       envelope("session.text.delta", { sessionID: recentSession, assistantMessageID: `msg_r${index}`, ordinal: 0, delta: "x" }, at + 100),
+      envelope("session.step.streamed", { sessionID: recentSession, assistantMessageID: `msg_r${index}` }, at + 100),
       envelope("session.step.ended", { sessionID: recentSession, assistantMessageID: `msg_r${index}`, tokens: { output: index * 10 } }, at + 200),
       envelope("session.execution.succeeded", { sessionID: recentSession }, at + 300),
     )
@@ -1201,7 +1206,9 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
   const mixedSession = `ses_mixed${unique}`
   const events = [
     envelope("session.execution.started", { sessionID: mixedSession }, base),
+    envelope("session.step.started", { sessionID: mixedSession, assistantMessageID: "msg_m1", started: base }, base),
     envelope("session.text.delta", { sessionID: mixedSession, assistantMessageID: "msg_m1", ordinal: 0, delta: "first" }, base + 100),
+    envelope("session.step.streamed", { sessionID: mixedSession, assistantMessageID: "msg_m1" }, base + 100),
     envelope("session.step.ended", { sessionID: mixedSession, assistantMessageID: "msg_m1", tokens: { output: 50 } }, base + 150),
     envelope("session.execution.succeeded", { sessionID: mixedSession }, base + 200),
     // Two steps, no measurable stream: the record reports no rate at all.
@@ -1244,8 +1251,10 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
   }))
   const events = [
     envelope("session.execution.started", { sessionID: resumeSession }, base),
+    envelope("session.step.started", { sessionID: resumeSession, assistantMessageID: "msg_resume", started: base }, base),
     envelope("session.text.started", { sessionID: resumeSession, assistantMessageID: "msg_resume", ordinal: 0 }, base + 10),
     envelope("session.text.delta", { sessionID: resumeSession, assistantMessageID: "msg_resume", ordinal: 0, delta: "back" }, base + 100),
+    envelope("session.step.streamed", { sessionID: resumeSession, assistantMessageID: "msg_resume" }, base + 100),
     envelope("session.step.ended", { sessionID: resumeSession, assistantMessageID: "msg_resume", tokens: { output: 30 } }, base + 150),
     envelope("session.execution.succeeded", { sessionID: resumeSession }, base + 200),
   ]
@@ -1277,13 +1286,28 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
         outputTokens: 100,
         reasoningTokens: 0,
         generatedTokens: 100,
-        activeStreamMs: 0,
+        activeStreamMs: 100,
         ownGeneratedTokens: 100,
-        ownActiveStreamMs: 0,
+        ownActiveStreamMs: 100,
         tokensPerSecond: null,
         recentRates: [117666.7],
         rateMetric: 2,
         rateSource: "step-provider",
+        revision: 2,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+      [`ses_sourceless${unique}`]: {
+        turns: 4,
+        steps: 6,
+        outputTokens: 8000,
+        reasoningTokens: 0,
+        generatedTokens: 8000,
+        activeStreamMs: 40000,
+        ownGeneratedTokens: 8000,
+        ownActiveStreamMs: 40000,
+        tokensPerSecond: 200,
+        recentRates: [200],
+        rateMetric: 2,
         revision: 2,
         updatedAt: "2026-01-01T00:00:00.000Z",
       },
@@ -1293,9 +1317,13 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
   await wait(200)
   const { readTotals } = await import(`../host.mjs?nullrate=${Date.now()}`)
   const answered = readTotals(nullSession)
-  const written = JSON.parse(readFileSync(totalsPath, "utf8")).sessions[nullSession]
+  const writtenFile = JSON.parse(readFileSync(totalsPath, "utf8")).sessions
+  const written = writtenFile[nullSession]
+  const sourceLess = writtenFile[`ses_sourceless${unique}`]
   check("a null rate stays null after a load", written?.tokensPerSecond === null, JSON.stringify(written?.tokensPerSecond))
   check("and its stale last1 is cleared", answered.totals?.tokensPerSecond === null && (answered.totals?.recentRates ?? []).length === 0, JSON.stringify(answered))
+  check("and the written last1 is cleared too", (written?.recentRates ?? []).length === 0, JSON.stringify(written?.recentRates))
+  check("a rated snapshot without a source is not trusted", sourceLess?.tokensPerSecond === null && (sourceLess?.recentRates ?? []).length === 0, JSON.stringify(sourceLess))
   cleanup()
   if (previousTotals !== null) writeFileSync(totalsPath, previousTotals)
   else rmSync(totalsPath, { force: true })
@@ -1403,6 +1431,84 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
   check("a tokenless step beside a successful one still counts", mixed.stepCount === 2 && mixed.activeStreamMs === 11_000, JSON.stringify([mixed.stepCount, mixed.activeStreamMs]))
   check("and its time lowers the rate instead of vanishing", Math.abs((mixed.tokensPerSecond ?? 0) - 100 / 11) < 0.01, JSON.stringify(mixed.tokensPerSecond))
   mixedCleanup()
+}
+
+// 51. A mid-turn join has no trustworthy start. The first delta it sees is not
+// a wall clock, and a duplicate final snapshot must not become a 6 ms rate.
+{
+  const midTurnSession = `ses_midturn${unique}`
+  const t = base
+  const { storage, cleanup } = await run([
+    envelope("session.text.delta", { sessionID: midTurnSession, assistantMessageID: "msg_mid", ordinal: 0, delta: "x".repeat(100) }, t + 100),
+    envelope("session.text.delta", { sessionID: midTurnSession, assistantMessageID: "msg_mid", ordinal: 0, delta: "y".repeat(100) }, t + 106),
+    envelope("session.text.ended", { sessionID: midTurnSession, assistantMessageID: "msg_mid", ordinal: 0, text: "x".repeat(100) + "y".repeat(100) }, t + 7000),
+    envelope("session.step.ended", { sessionID: midTurnSession, assistantMessageID: "msg_mid", tokens: { output: 700, reasoning: 6 } }, t + 7000),
+    envelope("session.execution.succeeded", { sessionID: midTurnSession }, t + 7100),
+  ], { contextResult: [{ id: "msg_mid", role: "assistant", tokens: { output: 700 } }] })
+  const record = await waitForRecord(storage, (item) => item.sessionID === midTurnSession)
+  check("a mid-turn join has no invented rate", record.tokensPerSecond === null && record.activeStreamMs === null, JSON.stringify([record.tokensPerSecond, record.activeStreamMs]))
+  check("and the record says unavailable", record.rateSource === "unavailable" && (record.sessionTotals?.recentRates ?? []).length === 0, JSON.stringify([record.rateSource, record.sessionTotals?.recentRates]))
+  cleanup()
+}
+
+// 52. A step that started and streamed but never produced a terminal token
+// record is an in-flight/interrupted step. Its time cannot be paired with a
+// token count, so the complete denominator is unavailable.
+{
+  const interruptedSession = `ses_inflightstep${unique}`
+  const t = base
+  const { storage, cleanup } = await run([
+    envelope("session.execution.started", { sessionID: interruptedSession }, t),
+    envelope("session.step.started", { sessionID: interruptedSession, assistantMessageID: "msg_done", started: t + 10 }, t + 10),
+    envelope("session.step.streamed", { sessionID: interruptedSession, assistantMessageID: "msg_done" }, t + 1010),
+    envelope("session.step.ended", { sessionID: interruptedSession, assistantMessageID: "msg_done", tokens: { output: 700 } }, t + 1010),
+    envelope("session.step.started", { sessionID: interruptedSession, assistantMessageID: "msg_open", started: t + 2000 }, t + 2000),
+    envelope("session.step.streamed", { sessionID: interruptedSession, assistantMessageID: "msg_open" }, t + 12_000),
+    envelope("session.execution.interrupted", { sessionID: interruptedSession, reason: "user" }, t + 12_100),
+  ])
+  const record = await waitForRecord(storage, (item) => item.sessionID === interruptedSession)
+  check("an open step makes the denominator unavailable", record.tokensPerSecond === null && record.rateSource === "unavailable", JSON.stringify([record.tokensPerSecond, record.rateSource]))
+  check("but the completed step's tokens survive", record.generatedTokens === 700, JSON.stringify(record.generatedTokens))
+  cleanup()
+}
+
+// 53. A duplicate step.started after a successful step must not erase its
+// tokens. Only a failed step may start again as a retry.
+{
+  const duplicateStartSession = `ses_dupstart${unique}`
+  const t = base
+  const { storage, cleanup } = await run([
+    envelope("session.execution.started", { sessionID: duplicateStartSession }, t),
+    envelope("session.step.started", { sessionID: duplicateStartSession, assistantMessageID: "msg_dupstart", started: t + 10 }, t + 10),
+    envelope("session.text.delta", { sessionID: duplicateStartSession, assistantMessageID: "msg_dupstart", ordinal: 0, delta: "x" }, t + 100),
+    envelope("session.step.streamed", { sessionID: duplicateStartSession, assistantMessageID: "msg_dupstart" }, t + 2000),
+    envelope("session.step.ended", { sessionID: duplicateStartSession, assistantMessageID: "msg_dupstart", tokens: { output: 100 } }, t + 2000),
+    envelope("session.step.started", { sessionID: duplicateStartSession, assistantMessageID: "msg_dupstart", started: t + 3000 }, t + 3000),
+    envelope("session.execution.succeeded", { sessionID: duplicateStartSession }, t + 3100),
+  ], { contextResult: [{ id: "msg_dupstart", role: "assistant", tokens: { output: 700 } }] })
+  const record = await waitForRecord(storage, (item) => item.sessionID === duplicateStartSession)
+  check("a duplicate start does not erase the completed step", record.generatedTokens === 100 && record.stepCount === 1, JSON.stringify([record.generatedTokens, record.stepCount]))
+  check("and the completed step keeps its rate", record.rateSource === "step-provider" && Math.abs((record.tokensPerSecond ?? 0) - 100 / 1.99) < 0.01, JSON.stringify([record.rateSource, record.tokensPerSecond]))
+  cleanup()
+}
+
+// 54. A step that explicitly reports zero tokens is not the same as a step with
+// no token record. The host context must not replace zero with hundreds over a
+// tiny denominator.
+{
+  const zeroSession = `ses_zerotokens${unique}`
+  const t = base
+  const { storage, cleanup } = await run([
+    envelope("session.execution.started", { sessionID: zeroSession }, t),
+    envelope("session.step.started", { sessionID: zeroSession, assistantMessageID: "msg_zero", started: t + 10 }, t + 10),
+    envelope("session.step.streamed", { sessionID: zeroSession, assistantMessageID: "msg_zero" }, t + 20),
+    envelope("session.step.ended", { sessionID: zeroSession, assistantMessageID: "msg_zero", tokens: { output: 0, reasoning: 0 } }, t + 20),
+    envelope("session.execution.succeeded", { sessionID: zeroSession }, t + 30),
+  ], { contextResult: [{ id: "msg_zero", role: "assistant", tokens: { output: 700 } }] })
+  const record = await waitForRecord(storage, (item) => item.sessionID === zeroSession)
+  check("an explicit zero is not replaced by context tokens", record.outputTokens === 0 && record.outputTokenSource === "step", JSON.stringify([record.outputTokens, record.outputTokenSource]))
+  check("and a zero-token step is not a 70,000 tok/s record", record.tokensPerSecond === 0 && record.sessionTotals?.tokensPerSecond === null, JSON.stringify([record.tokensPerSecond, record.sessionTotals?.tokensPerSecond]))
+  cleanup()
 }
 
 // A subagent runs as a child session, so its events carry the child's id and the
@@ -2731,7 +2837,9 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
     const at = base + index * 1000
     events.push(
       envelope("session.execution.started", { sessionID: equalSession }, at),
+      envelope("session.step.started", { sessionID: equalSession, assistantMessageID: `msg_eq${index}`, started: at }, at),
       envelope("session.text.delta", { sessionID: equalSession, assistantMessageID: `msg_eq${index}`, delta: "x" }, at + 100),
+      envelope("session.step.streamed", { sessionID: equalSession, assistantMessageID: `msg_eq${index}` }, at + 100),
       envelope("session.step.ended", { sessionID: equalSession, assistantMessageID: `msg_eq${index}`, tokens: { output: 10 } }, at + 200),
       envelope("session.execution.succeeded", { sessionID: equalSession }, at + 300),
     )
@@ -2979,15 +3087,22 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
     ses_legacy: { turns: 4, steps: 6, outputTokens: 900, tokensPerSecond: 117666.7, recentRates: [117666.7], subagentSteps: 0, updatedAt: "t" },
     ses_legacy_plausible: { turns: 4, steps: 6, outputTokens: 900, tokensPerSecond: 200, recentRates: [200], subagentSteps: 0, updatedAt: "t" },
     ses_rated_fallback: { turns: 4, steps: 6, outputTokens: 900, tokensPerSecond: 117666.7, recentRates: [117666.7], subagentSteps: 0, updatedAt: "t", rateMetric: 2, rateSource: "stream-span" },
+    ses_first_to_last: { turns: 4, steps: 6, outputTokens: 900, tokensPerSecond: 117666.7, recentRates: [117666.7], subagentSteps: 0, updatedAt: "t", rateMetric: 2, rateSource: "first-to-last" },
+    ses_sourceless: { turns: 4, steps: 6, outputTokens: 900, tokensPerSecond: 200, recentRates: [200], subagentSteps: 0, updatedAt: "t", rateMetric: 2 },
   } }))
   const answered = readTotals("ses_x")
   check("host: the totals come from the published file", answered.sessionID === "ses_x" && answered.totals.turns === 3 && answered.totals.tokensPerSecond === 120.5, JSON.stringify(answered))
+  check("host: a valid rate keeps its recent list", (answered.totals?.recentRates ?? []).length === 2 && Math.abs((answered.totals?.recentRates?.[1] ?? 0) - 120.5) < 0.01, JSON.stringify(answered.totals?.recentRates))
   const legacyAnswer = readTotals("ses_legacy")
   check("host: a legacy rate is never served", legacyAnswer.totals?.tokensPerSecond === null && (legacyAnswer.totals?.recentRates ?? []).length === 0, JSON.stringify(legacyAnswer))
   const plausibleLegacy = readTotals("ses_legacy_plausible")
   check("host: a plausible legacy rate is not trusted either", plausibleLegacy.totals?.tokensPerSecond === null && (plausibleLegacy.totals?.recentRates ?? []).length === 0, JSON.stringify(plausibleLegacy))
   const ratedFallback = readTotals("ses_rated_fallback")
   check("host: a rated delta-span fallback is not served", ratedFallback.totals?.tokensPerSecond === null && (ratedFallback.totals?.recentRates ?? []).length === 0, JSON.stringify(ratedFallback))
+  const firstToLast = readTotals("ses_first_to_last")
+  check("host: a first-to-last fallback is not served", firstToLast.totals?.tokensPerSecond === null && (firstToLast.totals?.recentRates ?? []).length === 0, JSON.stringify(firstToLast))
+  const sourceLess = readTotals("ses_sourceless")
+  check("host: a rated snapshot without a source is not served", sourceLess.totals?.tokensPerSecond === null && (sourceLess.totals?.recentRates ?? []).length === 0, JSON.stringify(sourceLess))
   check("host: a session with no totals is null, not a neighbour's numbers", readTotals("ses_none").totals === null)
   check("host: no session is a null answer", readTotals(null).sessionID === null)
   if (saved === null) rmSync(totalsFile, { force: true })
@@ -3104,7 +3219,7 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
   ])
   const record = await waitForRecord(storage, (item) => item.sessionID === sessionID)
   check("a gap is dropped without dropping the streaming before it", record.streamSpanMs === 4000, JSON.stringify(record.streamSpanMs))
-  check("the single message's wall time is the rate", record.rateSource === "single-message-total" && Math.abs((record.tokensPerSecond ?? 0) - 1000 / 38.1) < 0.01, JSON.stringify([record.rateSource, record.tokensPerSecond]))
+  check("no step timing means no rate here either", record.rateSource === "unavailable" && record.tokensPerSecond === null, JSON.stringify([record.rateSource, record.tokensPerSecond]))
   cleanup()
 }
 

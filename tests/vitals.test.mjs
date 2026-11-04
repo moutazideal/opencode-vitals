@@ -1551,7 +1551,7 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
     envelope("session.execution.succeeded", { sessionID: retryScheduledSession }, t + 3100),
   ])
   const retried = await waitForRecord(storage, (item) => item.sessionID === retryScheduledSession)
-  check("a scheduled retry starts a new provider interval", retried.stepCount === 1 && retried.activeStreamMs === 1000 && Math.abs((retried.tokensPerSecond ?? 0) - 10) < 0.01, JSON.stringify([retried.stepCount, retried.activeStreamMs, retried.tokensPerSecond]))
+  check("a scheduled retry is unrated, not mixed with the old attempt", retried.tokensPerSecond === null && retried.rateSource === "unavailable" && retried.generatedTokens === null, JSON.stringify([retried.tokensPerSecond, retried.rateSource, retried.generatedTokens]))
   cleanup()
 
   const lateEndedSession = `ses_lateended${unique}`
@@ -1567,7 +1567,7 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
     envelope("session.execution.succeeded", { sessionID: lateEndedSession }, t + 3100),
   ])
   const late = await waitForRecord(lateStorage, (item) => item.sessionID === lateEndedSession)
-  check("a late success does not cancel a failed retry", late.stepCount === 1 && late.activeStreamMs === 1000 && Math.abs((late.tokensPerSecond ?? 0) - 10) < 0.01, JSON.stringify([late.stepCount, late.activeStreamMs, late.tokensPerSecond]))
+  check("a retried step is unavailable, not the old attempt", late.tokensPerSecond === null && late.rateSource === "unavailable" && late.generatedTokens === null, JSON.stringify([late.tokensPerSecond, late.rateSource, late.generatedTokens]))
   lateCleanup()
 }
 
@@ -1588,8 +1588,8 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
     envelope("session.execution.succeeded", { sessionID: overlapSession }, t + 1100),
   ])
   const record = await waitForRecord(storage, (item) => item.sessionID === overlapSession)
-  check("a late old terminal does not become the new attempt", record.generatedTokens === 10 && Math.abs((record.tokensPerSecond ?? 0) - 100) < 0.01, JSON.stringify([record.generatedTokens, record.tokensPerSecond]))
-  check("the new provider interval is the denominator", record.activeStreamMs === 100 && record.rateSource === "step-provider", JSON.stringify([record.activeStreamMs, record.rateSource]))
+  check("a retried step never mixes old and new terminals", record.generatedTokens === null && record.tokensPerSecond === null, JSON.stringify([record.generatedTokens, record.tokensPerSecond]))
+  check("and the retried turn has no denominator", record.activeStreamMs === null && record.rateSource === "unavailable", JSON.stringify([record.activeStreamMs, record.rateSource]))
   cleanup()
 
   const noStreamSession = `ses_retrynostream${unique}`

@@ -1314,7 +1314,7 @@ function createState(rawOptions, context = {}) {
   function stepTiming(turn, messageID) {
     let timing = turn.stepTimings.get(messageID)
     if (!timing) {
-      timing = { startedAt: null, streamedAt: null, endedAt: null, terminalAt: null, counted: false, failed: false, retryScheduled: false, awaitingStream: false, hasTokenRecord: false, outputTokens: 0, reasoningTokens: 0, agentKey: null }
+      timing = { startedAt: null, streamedAt: null, endedAt: null, terminalAt: null, counted: false, failed: false, retryScheduled: false, awaitingStream: false, retried: false, hasTokenRecord: false, outputTokens: 0, reasoningTokens: 0, agentKey: null }
       turn.stepTimings.set(messageID, timing)
     }
     return timing
@@ -1351,6 +1351,11 @@ function createState(rawOptions, context = {}) {
       timing.endedAt = null
       timing.failed = false
       timing.retryScheduled = false
+      // Step events carry no attempt id. Once a step restarts, an old terminal
+      // and a new one are indistinguishable, so the turn is not rated at all.
+      // A missing rate is honest; pairing the old tokens with the new interval
+      // is not.
+      timing.retried = true
       // A retry's attempt is not trusted until its provider boundary arrives.
       // Without one, a late terminal from the previous attempt could supply the
       // old tokens for a one-millisecond new interval.
@@ -1364,18 +1369,13 @@ function createState(rawOptions, context = {}) {
   function noteStepStreamed(turn, messageID, at) {
     if (!turn || typeof messageID !== "string" || !messageID) return
     const timing = stepTiming(turn, messageID)
-    // Keep the latest provider boundary. A delayed boundary from an earlier
-    // attempt must not replace a newer one that already arrived.
+    // A provider boundary after the accepted terminal is a duplicate/invalid
+    // order. It must not erase a counted terminal or move the denominator.
+    if (timing.counted) return
+    // A retried step is not rated; still record the boundary for diagnostics but
+    // never let a late old stream clear the waiting state of a new attempt.
     timing.streamedAt = timing.streamedAt === null ? at : Math.max(timing.streamedAt, at)
     timing.awaitingStream = false
-    // A terminal that arrived before this provider boundary belongs to an
-    // earlier attempt (or an invalid order). Its tokens cannot be paired with
-    // the new attempt's interval; a new terminal will arrive for this one.
-    if (timing.counted && timing.terminalAt !== null && timing.terminalAt < at) {
-      subtractStepStats(turn, timing)
-      timing.hasTokenRecord = false
-      timing.endedAt = null
-    }
   }
 
   function noteStepEnded(turn, messageID, at, failed = false) {
@@ -1401,17 +1401,17 @@ function createState(rawOptions, context = {}) {
     const record = isRecord(tokens) ? tokens : null
     if (typeof messageID === "string" && messageID) {
       const timing = stepTiming(turn, messageID)
+      // A restarted step is not measured. Its attempts cannot be told apart in
+      // the event stream, so no token record from either attempt is trusted.
+      if (timing.retried) return
       // A terminal that predates this attempt's start, or its provider boundary,
       // belongs to an earlier attempt. Never pair its tokens with this interval.
       if (timing.startedAt !== null && at < timing.startedAt) return
       if (timing.streamedAt !== null && at < timing.streamedAt) return
-      if (timing.counted) {
-        // Keep the latest terminal by event time. A late old attempt must not
-        // overwrite a newer terminal, and a newer terminal replaces an earlier
-        // one from the same attempt.
-        if (timing.terminalAt !== null && at <= timing.terminalAt) return
-        subtractStepStats(turn, timing)
-      }
+      // A second terminal for the same attempt is a duplicate, not a new
+      // measurement. A real retry already reset `counted` and marks the turn
+      // unrated, so there is no reason to replace a counted record here.
+      if (timing.counted) return
       timing.counted = true
       timing.terminalAt = at
       timing.endedAt = at
@@ -1457,6 +1457,11 @@ function createState(rawOptions, context = {}) {
     let allStreamed = true
     let uncountedBoundary = false
     for (const timing of turn.stepTimings.values()) {
+      if (timing.retried) {
+        // A restarted step has no attempt identity in the event stream. Its
+        // tokens and its interval cannot be proven to belong together.
+        uncountedBoundary = true
+      }
       if (timing.awaitingStream) {
         // A retry that never reported its provider boundary cannot be paired
         // with a terminal from a previous attempt.
@@ -1730,7 +1735,7 @@ function createState(rawOptions, context = {}) {
     // Once a step has been observed, its timing and token record are the source
     // of truth. A session context lookup cannot be tied to that step, so it must
     // not supply the token count for a tokenless step.
-    if (turn.stepCount === 0 && typeof ctx?.session?.context === "function") {
+    if (turn.stepTimings.size === 0 && turn.untimedSteps === 0 && typeof ctx?.session?.context === "function") {
       try {
         // An API call into the host, so it gets a deadline: a call that never
         // answers must not hold this session's finish queue forever.
@@ -1774,6 +1779,7 @@ function createState(rawOptions, context = {}) {
     if (active.get(sessionID) === turn) active.delete(sessionID)
     const producedSomething = turn.characterCount > 0 ||
       turn.stepCount > 0 ||
+      turn.stepTimings.size > 0 ||
       turn.firstTokenAt !== null ||
       turn.firstTextAt !== null
     if (!producedSomething) {

@@ -26,10 +26,11 @@ here.
   record. Delta spans are now diagnostics only (`streamSpanMs`). With incomplete
   step timing the record says `unavailable`; there is no wall-clock fallback to
   turn a mid-turn join into a number.
-- **A failed step with no token record no longer disappears.** Its provider time
-  is included with zero/known tokens, and the host's context can still supply the
-  token count. A tokenless step beside a successful one can no longer make the
-  turn look faster than it was.
+- **A failed step with no token record is handled honestly.** Beside a successful
+  step its provider time is included with zero known tokens, so it can no longer
+  make the turn look faster. If the whole turn has no token record, the rate is
+  `unavailable` rather than borrowing tokens from a context lookup that cannot be
+  tied to the timed step.
 - **A response with no honest rate no longer enters the session average.** Its
   tokens still count in turns, steps and tokens, but they are not added to the
   session numerator without a denominator. The same rule applies when seeding
@@ -41,6 +42,9 @@ here.
 - **A partial denominator is no rate.** If only some counted steps have timing,
   the record says `unavailable` instead of dividing all tokens by the steps that
   happened to be timed.
+- **A retried step is not rated.** Step events carry no attempt id, so an old
+  terminal and a new one cannot be told apart. The turn keeps its turns/steps and
+  shows `–` rather than pairing one attempt's tokens with another attempt's time.
 - **`last1` inherited rates measured the old way.** A snapshot from before this
   change keeps its turns, steps and tokens, but its stored rate and last1 reading
   are dropped rather than averaged into the new measurement.

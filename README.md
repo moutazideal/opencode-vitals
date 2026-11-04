@@ -302,7 +302,7 @@ How the denominator is chosen, and what each record says about it (`rateSource`)
 | --- | --- |
 | `step-provider` | Every counted step has a request-dispatch time and a provider response-body boundary (`session.step.started` → `session.step.streamed`). This is the preferred denominator: it includes time to first token, excludes tool execution, and covers every step, including a failed step whose token record is absent. |
 | `step-ended` | At least one step had no `step.streamed`, so its `session.step.ended` time was used instead. That boundary can include time a tool took to settle. |
-| `unavailable` | No honest denominator exists — for example a multi-step response where only some steps have timing. `tok/s` stays `–` rather than dividing all tokens by a partial time. |
+| `unavailable` | No honest denominator exists — a multi-step response where only some steps have timing, a step that restarted (retries carry no attempt id), or a turn with no token record. `tok/s` stays `–` rather than dividing all tokens by a partial time. |
 
 What counts as model time, and what does not:
 
@@ -324,7 +324,8 @@ kept only as diagnostics (`streamSpanMs`); they are never used as a divisor. A s
 A response with no honest rate still counts in turns, steps and tokens, but its tokens do not enter
 the session average — there is no time to divide them by. Session totals are replaced as a whole
 snapshot rather than field by field: the tokens of one moment are never divided by the time of
-another.
+another. A step that restarts is deliberately not rated: the event stream has no attempt id, and
+pairing an old terminal with a new interval is exactly how a wrong high number is made.
 
 Rates measured before the step-time denominator existed, or with a delta-span denominator, are not
 comparable with the new ones. On load, an old snapshot keeps its turns, steps and tokens but its

@@ -1311,6 +1311,25 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
         revision: 2,
         updatedAt: "2026-01-01T00:00:00.000Z",
       },
+      ...Object.fromEntries(["stream-span", "first-to-last", "single-message-total"].map((source) => [
+        `ses_${source.replaceAll("-", "")}${unique}`,
+        {
+          turns: 4,
+          steps: 6,
+          outputTokens: 8000,
+          reasoningTokens: 0,
+          generatedTokens: 8000,
+          activeStreamMs: 40000,
+          ownGeneratedTokens: 8000,
+          ownActiveStreamMs: 40000,
+          tokensPerSecond: 200,
+          recentRates: [200],
+          rateMetric: 2,
+          rateSource: source,
+          revision: 2,
+          updatedAt: "2026-01-01T00:00:00.000Z",
+        },
+      ])),
     },
   }))
   const { cleanup } = await run([])
@@ -1324,6 +1343,8 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
   check("and its stale last1 is cleared", answered.totals?.tokensPerSecond === null && (answered.totals?.recentRates ?? []).length === 0, JSON.stringify(answered))
   check("and the written last1 is cleared too", (written?.recentRates ?? []).length === 0, JSON.stringify(written?.recentRates))
   check("a rated snapshot without a source is not trusted", sourceLess?.tokensPerSecond === null && (sourceLess?.recentRates ?? []).length === 0, JSON.stringify(sourceLess))
+  const retiredSources = ["stream-span", "first-to-last", "single-message-total"].map((source) => writtenFile[`ses_${source.replaceAll("-", "")}${unique}`])
+  check("every retired rate source is dropped on load", retiredSources.every((snapshot) => snapshot?.tokensPerSecond === null && (snapshot?.recentRates ?? []).length === 0), JSON.stringify(retiredSources))
   cleanup()
   if (previousTotals !== null) writeFileSync(totalsPath, previousTotals)
   else rmSync(totalsPath, { force: true })
@@ -1395,10 +1416,10 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
   cleanup()
 }
 
-// 50. A failed step can carry no token record. It is still a model step: its
-// provider time belongs in the denominator, and the host's context can supply
-// the tokens. Dropping its time produced a 117,666 tok/s turn from a 6 ms delta
-// gap. A tokenless step beside a successful one must not disappear either.
+// 50. A failed step can carry no token record. Its time is known but its tokens
+// are not, and a context lookup cannot be tied to that step. A tokenless-only
+// turn is unavailable, not a 117,666 tok/s record. A tokenless step beside a
+// successful one still contributes its time to the honest rate.
 {
   const failOnlySession = `ses_failonly${unique}`
   const t = base
@@ -1412,8 +1433,8 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
     envelope("session.execution.succeeded", { sessionID: failOnlySession }, t + 7100),
   ], { contextResult: [{ id: "msg_fail", role: "assistant", tokens: { output: 700 } }] })
   const failed = await waitForRecord(storage, (item) => item.sessionID === failOnlySession)
-  check("a tokenless failed step keeps its provider time", failed.stepCount === 1 && failed.activeStreamMs === 6990 && failed.rateSource === "step-provider", JSON.stringify([failed.stepCount, failed.activeStreamMs, failed.rateSource]))
-  check("and the host's tokens get the honest rate", Math.abs((failed.tokensPerSecond ?? 0) - 700 / 6.99) < 0.01, JSON.stringify(failed.tokensPerSecond))
+  check("a tokenless-only step is unavailable, not a made-up rate", failed.stepCount === 1 && failed.tokensPerSecond === null && failed.activeStreamMs === null && failed.rateSource === "unavailable", JSON.stringify([failed.stepCount, failed.tokensPerSecond, failed.activeStreamMs, failed.rateSource]))
+  check("and its tokens are not borrowed from the host context", failed.outputTokens === null && failed.outputTokenSource === "unavailable", JSON.stringify([failed.outputTokens, failed.outputTokenSource]))
   cleanup()
 
   const withGoodSession = `ses_failmixed${unique}`
@@ -1467,7 +1488,8 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
     envelope("session.execution.interrupted", { sessionID: interruptedSession, reason: "user" }, t + 12_100),
   ])
   const record = await waitForRecord(storage, (item) => item.sessionID === interruptedSession)
-  check("an open step makes the denominator unavailable", record.tokensPerSecond === null && record.rateSource === "unavailable", JSON.stringify([record.tokensPerSecond, record.rateSource]))
+  check("an open step makes the denominator unavailable", record.tokensPerSecond === null && record.activeStreamMs === null && record.rateSource === "unavailable", JSON.stringify([record.tokensPerSecond, record.activeStreamMs, record.rateSource]))
+  check("and the open step does not enter the session average", record.sessionTotals?.tokensPerSecond === null, JSON.stringify(record.sessionTotals?.tokensPerSecond))
   check("but the completed step's tokens survive", record.generatedTokens === 700, JSON.stringify(record.generatedTokens))
   cleanup()
 }
@@ -1509,6 +1531,43 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
   check("an explicit zero is not replaced by context tokens", record.outputTokens === 0 && record.outputTokenSource === "step", JSON.stringify([record.outputTokens, record.outputTokenSource]))
   check("and a zero-token step is not a 70,000 tok/s record", record.tokensPerSecond === 0 && record.sessionTotals?.tokensPerSecond === null, JSON.stringify([record.tokensPerSecond, record.sessionTotals?.tokensPerSecond]))
   cleanup()
+}
+
+// 55. A retry can be announced with session.retry.scheduled instead of
+// step.failed, and a late successful terminal must not erase a real failure. A
+// retry starts a new provider interval; the old attempt's tokens go away.
+{
+  const retryScheduledSession = `ses_retrysched${unique}`
+  const t = base
+  const { storage, cleanup } = await run([
+    envelope("session.execution.started", { sessionID: retryScheduledSession }, t),
+    envelope("session.step.started", { sessionID: retryScheduledSession, assistantMessageID: "msg_retry", started: t + 10 }, t + 10),
+    envelope("session.step.streamed", { sessionID: retryScheduledSession, assistantMessageID: "msg_retry" }, t + 1000),
+    envelope("session.retry.scheduled", { sessionID: retryScheduledSession, assistantMessageID: "msg_retry", attempt: 1 }, t + 1500),
+    envelope("session.step.started", { sessionID: retryScheduledSession, assistantMessageID: "msg_retry", started: t + 2000 }, t + 2000),
+    envelope("session.step.streamed", { sessionID: retryScheduledSession, assistantMessageID: "msg_retry" }, t + 3000),
+    envelope("session.step.ended", { sessionID: retryScheduledSession, assistantMessageID: "msg_retry", tokens: { output: 10 } }, t + 3000),
+    envelope("session.execution.succeeded", { sessionID: retryScheduledSession }, t + 3100),
+  ])
+  const retried = await waitForRecord(storage, (item) => item.sessionID === retryScheduledSession)
+  check("a scheduled retry starts a new provider interval", retried.stepCount === 1 && retried.activeStreamMs === 1000 && Math.abs((retried.tokensPerSecond ?? 0) - 10) < 0.01, JSON.stringify([retried.stepCount, retried.activeStreamMs, retried.tokensPerSecond]))
+  cleanup()
+
+  const lateEndedSession = `ses_lateended${unique}`
+  const { storage: lateStorage, cleanup: lateCleanup } = await run([
+    envelope("session.execution.started", { sessionID: lateEndedSession }, t),
+    envelope("session.step.started", { sessionID: lateEndedSession, assistantMessageID: "msg_late2", started: t + 10 }, t + 10),
+    envelope("session.step.streamed", { sessionID: lateEndedSession, assistantMessageID: "msg_late2" }, t + 1000),
+    envelope("session.step.failed", { sessionID: lateEndedSession, assistantMessageID: "msg_late2", tokens: { output: 100 }, error: { type: "x" } }, t + 1000),
+    envelope("session.step.ended", { sessionID: lateEndedSession, assistantMessageID: "msg_late2", tokens: { output: 100 } }, t + 1500),
+    envelope("session.step.started", { sessionID: lateEndedSession, assistantMessageID: "msg_late2", started: t + 2000 }, t + 2000),
+    envelope("session.step.streamed", { sessionID: lateEndedSession, assistantMessageID: "msg_late2" }, t + 3000),
+    envelope("session.step.ended", { sessionID: lateEndedSession, assistantMessageID: "msg_late2", tokens: { output: 10 } }, t + 3000),
+    envelope("session.execution.succeeded", { sessionID: lateEndedSession }, t + 3100),
+  ])
+  const late = await waitForRecord(lateStorage, (item) => item.sessionID === lateEndedSession)
+  check("a late success does not cancel a failed retry", late.stepCount === 1 && late.activeStreamMs === 1000 && Math.abs((late.tokensPerSecond ?? 0) - 10) < 0.01, JSON.stringify([late.stepCount, late.activeStreamMs, late.tokensPerSecond]))
+  lateCleanup()
 }
 
 // A subagent runs as a child session, so its events carry the child's id and the
@@ -3088,6 +3147,7 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
     ses_legacy_plausible: { turns: 4, steps: 6, outputTokens: 900, tokensPerSecond: 200, recentRates: [200], subagentSteps: 0, updatedAt: "t" },
     ses_rated_fallback: { turns: 4, steps: 6, outputTokens: 900, tokensPerSecond: 117666.7, recentRates: [117666.7], subagentSteps: 0, updatedAt: "t", rateMetric: 2, rateSource: "stream-span" },
     ses_first_to_last: { turns: 4, steps: 6, outputTokens: 900, tokensPerSecond: 117666.7, recentRates: [117666.7], subagentSteps: 0, updatedAt: "t", rateMetric: 2, rateSource: "first-to-last" },
+    ses_single_total: { turns: 4, steps: 6, outputTokens: 900, tokensPerSecond: 117666.7, recentRates: [117666.7], subagentSteps: 0, updatedAt: "t", rateMetric: 2, rateSource: "single-message-total" },
     ses_sourceless: { turns: 4, steps: 6, outputTokens: 900, tokensPerSecond: 200, recentRates: [200], subagentSteps: 0, updatedAt: "t", rateMetric: 2 },
   } }))
   const answered = readTotals("ses_x")
@@ -3101,6 +3161,8 @@ const S_B = `ses_mergeB${unique.slice(0, 15)}`
   check("host: a rated delta-span fallback is not served", ratedFallback.totals?.tokensPerSecond === null && (ratedFallback.totals?.recentRates ?? []).length === 0, JSON.stringify(ratedFallback))
   const firstToLast = readTotals("ses_first_to_last")
   check("host: a first-to-last fallback is not served", firstToLast.totals?.tokensPerSecond === null && (firstToLast.totals?.recentRates ?? []).length === 0, JSON.stringify(firstToLast))
+  const singleTotal = readTotals("ses_single_total")
+  check("host: a single-message fallback is not served", singleTotal.totals?.tokensPerSecond === null && (singleTotal.totals?.recentRates ?? []).length === 0, JSON.stringify(singleTotal))
   const sourceLess = readTotals("ses_sourceless")
   check("host: a rated snapshot without a source is not served", sourceLess.totals?.tokensPerSecond === null && (sourceLess.totals?.recentRates ?? []).length === 0, JSON.stringify(sourceLess))
   check("host: a session with no totals is null, not a neighbour's numbers", readTotals("ses_none").totals === null)

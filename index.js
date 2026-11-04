@@ -609,6 +609,7 @@ const HANDLED_TYPES = new Set([
   "session.step.streamed",
   "session.step.ended",
   "session.step.failed",
+  "session.retry.scheduled",
   "session.text.started",
   "session.text.delta",
   "session.text.ended",
@@ -637,7 +638,6 @@ const IGNORED_TYPES = new Set([
   "session.metadata.updated",
   "session.model.selected",
   "session.agent.selected",
-  "session.retry.scheduled",
   "session.compaction.delta",
   "session.created",
   "session.deleted",
@@ -1135,10 +1135,6 @@ function createState(rawOptions, context = {}) {
       stepCount: 0,
       stepOutputTokens: 0,
       stepReasoningTokens: 0,
-      // A step can report zero tokens explicitly, which is different from a
-      // step that reported no token record at all. Only the latter may use the
-      // host context as a fallback.
-      hasStepTokenRecord: false,
       agentStats: new Map(),
       messageOutputTokens: null,
       usageBaseline: null,
@@ -1318,7 +1314,7 @@ function createState(rawOptions, context = {}) {
   function stepTiming(turn, messageID) {
     let timing = turn.stepTimings.get(messageID)
     if (!timing) {
-      timing = { startedAt: null, streamedAt: null, endedAt: null, counted: false, failed: false, outputTokens: 0, reasoningTokens: 0, agentKey: null }
+      timing = { startedAt: null, streamedAt: null, endedAt: null, counted: false, failed: false, retryScheduled: false, hasTokenRecord: false, outputTokens: 0, reasoningTokens: 0, agentKey: null }
       turn.stepTimings.set(messageID, timing)
     }
     return timing
@@ -1345,14 +1341,15 @@ function createState(rawOptions, context = {}) {
   function noteStepStarted(turn, messageID, startedAt) {
     if (!turn || typeof messageID !== "string" || !messageID) return
     const timing = stepTiming(turn, messageID)
-    // Only a step that actually failed may start again. A redelivered start
-    // before the terminal, or a stray start after success, must not erase
-    // tokens or boundaries that already arrived.
-    if (timing.failed) {
+    // Only a step that failed, or that OpenCode announced a retry for, may start
+    // again. A redelivered start before the terminal, or a stray start after
+    // success, must not erase tokens or boundaries that already arrived.
+    if (timing.failed || timing.retryScheduled) {
       subtractStepStats(turn, timing)
       timing.streamedAt = null
       timing.endedAt = null
       timing.failed = false
+      timing.retryScheduled = false
     } else if (timing.startedAt !== null || timing.counted || timing.streamedAt !== null || timing.endedAt !== null) {
       return
     }
@@ -1364,28 +1361,32 @@ function createState(rawOptions, context = {}) {
     stepTiming(turn, messageID).streamedAt = at
   }
 
-  function noteStepEnded(turn, messageID, at) {
+  function noteStepEnded(turn, messageID, at, failed = false) {
     if (!turn || typeof messageID !== "string" || !messageID) return
     const timing = stepTiming(turn, messageID)
     // A redelivered terminal event must not stretch the denominator to a later
     // time. The first terminal boundary is the one that belongs to this attempt.
     timing.endedAt = timing.endedAt === null ? at : Math.min(timing.endedAt, at)
-    timing.failed = false
+    // A failed attempt stays failed until a real retry starts. A late success
+    // event must not resurrect it; a successful attempt clears only the retry
+    // announcement, not a failure that preceded it.
+    if (failed) timing.failed = true
+    else timing.retryScheduled = false
   }
 
-  function noteStepFailed(turn, messageID) {
+  function noteRetryScheduled(turn, messageID) {
     if (!turn || typeof messageID !== "string" || !messageID) return
-    stepTiming(turn, messageID).failed = true
+    stepTiming(turn, messageID).retryScheduled = true
   }
 
   function addStepTokens(turn, tokens, messageID) {
     if (!turn) return
     const record = isRecord(tokens) ? tokens : null
-    if (record) turn.hasStepTokenRecord = true
     if (typeof messageID === "string" && messageID) {
       const timing = stepTiming(turn, messageID)
       if (timing.counted) return
       timing.counted = true
+      timing.hasTokenRecord = record !== null
       timing.outputTokens = record ? numberOrNull(record.output) ?? 0 : 0
       timing.reasoningTokens = record ? numberOrNull(record.reasoning) ?? 0 : 0
       timing.agentKey = turn.agent ?? "unknown"
@@ -1487,12 +1488,21 @@ function createState(rawOptions, context = {}) {
     return { total, count }
   }
 
+  function stepHasTokenRecord(turn) {
+    for (const timing of turn.stepTimings.values()) {
+      if (timing.counted && timing.hasTokenRecord) return true
+    }
+    return false
+  }
+
   function tokenCounts(turn) {
     // A step can end without a token record (a failed step, an aborted stream).
-    // Counting it as a step but treating its zero as the whole numerator loses
-    // tokens the host may still know; fall through to the message/usage sources
-    // when no step reported any tokens.
-    if (turn.stepCount > 0 && turn.hasStepTokenRecord) {
+    // Its known time cannot be paired with tokens from a message that never
+    // reported them, and the host context is not tied to the timed step. Treat
+    // that turn as unavailable rather than dividing one step's time into
+    // another message's tokens.
+    if (turn.stepCount > 0) {
+      if (!stepHasTokenRecord(turn)) return { output: null, reasoning: null, source: "unavailable" }
       return { output: turn.stepOutputTokens, reasoning: turn.stepReasoningTokens, source: "step" }
     }
     if (turn.messageOutputTokens !== null) {
@@ -1683,7 +1693,10 @@ function createState(rawOptions, context = {}) {
   }
 
   async function finishTurn(sessionID, ctx, completedAt, turn) {
-    if (!turn.hasStepTokenRecord && typeof ctx?.session?.context === "function") {
+    // Once a step has been observed, its timing and token record are the source
+    // of truth. A session context lookup cannot be tied to that step, so it must
+    // not supply the token count for a tokenless step.
+    if (turn.stepCount === 0 && typeof ctx?.session?.context === "function") {
       try {
         // An API call into the host, so it gets a deadline: a call that never
         // answers must not hold this session's finish queue forever.
@@ -1763,6 +1776,12 @@ function createState(rawOptions, context = {}) {
     if (stepTiming.complete) {
       activeStreamMs = stepTiming.total
       rateSource = stepTiming.allStreamed ? "step-provider" : "step-ended"
+    }
+    if (generatedTokens === null) {
+      // A denominator without a token count is not a rate, and must not be
+      // published as one.
+      activeStreamMs = null
+      rateSource = "unavailable"
     }
     const streamSeconds = activeStreamMs !== null && activeStreamMs > 0 ? activeStreamMs / 1000 : null
     const totalSeconds = totalMs !== null && totalMs > 0 ? totalMs / 1000 : null
@@ -1948,6 +1967,17 @@ function createState(rawOptions, context = {}) {
       void complete(sessionID, ctx, receivedAt)
       return
     }
+    if (type === "session.retry.scheduled") {
+      // A retry can be announced before the next step.started, and some
+      // providers do not emit step.failed for it. Treat it as the signal that a
+      // new attempt may begin; a stray duplicate start after success still will
+      // not reset a completed step.
+      const turn = active.get(sessionID)
+      if (!turn) return
+      noteAssistantMessage(turn, value.assistantMessageID)
+      noteRetryScheduled(turn, value.assistantMessageID)
+      return
+    }
     if (type === "session.step.started") {
       if (compactingSessions.has(sessionID)) return
       const rawStartedAt = numberOrNull(value.started)
@@ -1976,8 +2006,7 @@ function createState(rawOptions, context = {}) {
       if (!turn) return
       noteAssistantMessage(turn, value.assistantMessageID)
       setMetadata(turn, { model: value.model, agent: value.agent })
-      noteStepEnded(turn, value.assistantMessageID, receivedAt)
-      if (type === "session.step.failed") noteStepFailed(turn, value.assistantMessageID)
+      noteStepEnded(turn, value.assistantMessageID, receivedAt, type === "session.step.failed")
       addStepTokens(turn, value.tokens, value.assistantMessageID)
       return
     }

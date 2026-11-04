@@ -300,11 +300,9 @@ How the denominator is chosen, and what each record says about it (`rateSource`)
 
 | `rateSource` | The time used |
 | --- | --- |
-| `step-provider` | Every token-bearing step has a request-dispatch time and a provider response-body boundary (`session.step.started` → `session.step.streamed`). This is the preferred denominator: it includes time to first token, excludes tool execution, and covers every step's tokens. |
+| `step-provider` | Every counted step has a request-dispatch time and a provider response-body boundary (`session.step.started` → `session.step.streamed`). This is the preferred denominator: it includes time to first token, excludes tool execution, and covers every step, including a failed step whose token record is absent. |
 | `step-ended` | At least one step had no `step.streamed`, so its `session.step.ended` time was used instead. That boundary can include time a tool took to settle. |
-| `stream-span` | Legacy fallback for servers without step boundaries: the first-to-last delta span, summed over the response, and only when the span covers every counted step. Deltas are delivery events, not generation time. |
-| `first-to-last` | The reply arrived as one piece with no measurable span, so the time from its first token to its last is used. |
-| `single-message-total` | The same, and the whole turn was that one message and one step: its own wall time is used. |
+| `single-message-total` | Step timing is incomplete, but the whole turn is a single message: its own wall time is used. A delta span is never the denominator. |
 | `unavailable` | No honest denominator exists — for example a multi-step response where only some steps have timing. `tok/s` stays `–` rather than dividing all tokens by a partial time. |
 
 What counts as model time, and what does not:
@@ -320,16 +318,20 @@ them is inside that step's provider-active interval. Skipping it used to print `
 turn whose only visible text was 80 characters.
 
 Deltas are not a clock. A provider that sends one final chunk, or a few bursty chunks, can spend
-seven seconds generating a reply while delivering it in six milliseconds of events. That is why the
-step's own boundaries are preferred; a delta span is only a legacy fallback when no step boundary
-exists, and it must cover every counted step. A silence longer than 30 seconds inside that legacy
-span is treated as a dropped connection and restarts the span. Session totals are replaced as a whole
+seven seconds generating a reply while delivering it in six milliseconds of events. Delta spans are
+kept only as diagnostics (`streamSpanMs`); they are never used as a divisor. A silence longer than
+30 seconds inside a diagnostic span is treated as a dropped connection and restarts the span.
+
+A response with no honest rate still counts in turns, steps and tokens, but its tokens do not enter
+the session average — there is no time to divide them by. Session totals are replaced as a whole
 snapshot rather than field by field: the tokens of one moment are never divided by the time of
 another.
 
-Rates measured before the step-time denominator existed are not comparable with the new ones. On
-load, an old snapshot keeps its turns, steps and tokens but its stored rate and `last1` reading are
-dropped instead of being averaged into the new measurement.
+Rates measured before the step-time denominator existed, or with a delta-span denominator, are not
+comparable with the new ones. On load, an old snapshot keeps its turns, steps and tokens but its
+stored rate and `last1` reading are dropped instead of being averaged into the new measurement. A
+rate is only trusted when it carries both the current metric marker and one of the allowed
+`rateSource` values.
 
 Deliberately excluded, because including them would flatter the number:
 
@@ -617,7 +619,7 @@ To install a copy of the checkout instead, drop the `--link`. To put it somewher
 ### Development
 
 ```bash
-npm test                 # 505 checks
+npm test                 # 514 checks
 npm run test:compat      # the compatibility check's own logic
 npm run compat           # this plugin against the pinned OpenCode API
 node selftest.mjs        # can this machine show the readout?

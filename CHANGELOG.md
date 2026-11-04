@@ -4,10 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.2.3] - 2026-11-04
+## [0.2.4] - 2026-11-04
 
 A rate is measured from the step's own provider-active time, not from how
-quickly the deltas happened to arrive.
+quickly the deltas happened to arrive. An independent audit of the first version
+of this fix found three ways an absurd rate could still appear; all are closed
+here.
 
 ### Fixed
 
@@ -19,28 +21,45 @@ quickly the deltas happened to arrive.
   `step.started` → `step.streamed` provider time, falling back to `step.ended`
   only when `step.streamed` is absent. This includes time to first token, covers
   reasoning and tool-call tokens, and keeps tool execution out of the denominator.
-- **A partial denominator is no rate.** If only some token-bearing steps have
-  timing, the record says `unavailable` instead of dividing all tokens by the
-  steps that happened to be timed.
+- **Delta spans are never a denominator.** A missing `step.started` used to fall
+  back to the first-to-last delta gap and could recreate the exact 117,666 tok/s
+  record. Delta spans are now diagnostics only (`streamSpanMs`). With incomplete
+  step timing, only a genuinely single-message turn falls back to its wall time;
+  a multi-step turn says `unavailable`.
+- **A failed step with no token record no longer disappears.** Its provider time
+  is included with zero/known tokens, and the host's context can still supply the
+  token count. A tokenless step beside a successful one can no longer make the
+  turn look faster than it was.
+- **A response with no honest rate no longer enters the session average.** Its
+  tokens still count in turns, steps and tokens, but they are not added to the
+  session numerator without a denominator. The same rule applies when seeding
+  history.
+- **`null` no longer becomes `0` after a restart.** A rate must be a positive
+  finite number; an unavailable reading stays a dash. The launcher host applies
+  the same rule and only trusts a current metric marker plus an allowed
+  `rateSource`.
+- **A partial denominator is no rate.** If only some counted steps have timing,
+  the record says `unavailable` instead of dividing all tokens by the steps that
+  happened to be timed.
 - **`last1` inherited rates measured the old way.** A snapshot from before this
   change keeps its turns, steps and tokens, but its stored rate and last1 reading
-  are dropped rather than averaged into the new measurement. The launcher host
-  likewise refuses to serve an unversioned rate.
-- A final `session.text.ended` snapshot now extends the legacy delta span, so an
-  atomic final chunk no longer contributes characters with no time.
+  are dropped rather than averaged into the new measurement.
+- Duplicate `step.ended` no longer stretches the denominator, and a duplicate
+  `step.started` no longer erases a completed step's tokens.
+- A final `session.text.ended` snapshot extends the diagnostic span even when it
+  repeats text the deltas already delivered.
 
 ### Changed
 
 - `session.step.streamed` is a measured boundary now, not an ignored event.
-- `rateSource` gained `step-provider` and `step-ended`; `stream-span` is a legacy
-  fallback used only when it covers every counted step. The README explains the
-  new denominator and the migration.
-- Test fixtures grew a burst-reply regression, a tool-settlement boundary test, a
-  partial-timing test, and a legacy-rate migration test.
+- `rateSource` is `step-provider`, `step-ended`, `single-message-total` or
+  `unavailable`. `stream-span` and `first-to-last` were removed as rate sources.
+- Test fixtures grew burst-reply, tool-settlement, partial-timing, tokenless-step,
+  plausible-legacy-rate, null-rate and host-legacy regressions.
 
 ### Measured
 
-- 505 checks, up from 494.
+- 514 checks, up from 494.
 
 ## [0.2.2] - 2026-11-03
 

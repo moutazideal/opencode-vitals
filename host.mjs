@@ -32,6 +32,8 @@ const TOTALS_FILE = join(tmpdir(), "opencode-latency-monitor", "session-totals.j
 // Their rate is a different quantity, so the host does not serve it while waiting
 // for the plugin to migrate the file.
 const RATE_METRIC = 2
+const RATE_SOURCES = new Set(["step-provider", "step-ended", "single-message-total"])
+const positiveRate = (value) => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null)
 
 // The shape the window reads, matching the plugin's own `totalsFor`. Only these
 // fields are sent: everything else stays in the plugin's storage.
@@ -42,13 +44,16 @@ export function readTotals(sessionID) {
     const record = JSON.parse(readFileSync(TOTALS_FILE, "utf8"))
     const totals = record?.sessions?.[answer.sessionID]
     if (totals) {
-      const rated = (Number(totals.rateMetric) || 0) >= RATE_METRIC
+      const rate = positiveRate(totals.tokensPerSecond)
+      const rated = (Number(totals.rateMetric) || 0) >= RATE_METRIC &&
+        RATE_SOURCES.has(totals.rateSource) &&
+        rate !== null
       answer.totals = {
         turns: totals.turns,
         steps: totals.steps,
         outputTokens: totals.outputTokens,
-        tokensPerSecond: rated ? totals.tokensPerSecond : null,
-        recentRates: rated ? [...(totals.recentRates ?? [])] : [],
+        tokensPerSecond: rated ? rate : null,
+        recentRates: rated ? (totals.recentRates ?? []).filter((value) => positiveRate(value) !== null) : [],
         subagentSteps: totals.subagentSteps,
         updatedAt: totals.updatedAt,
       }

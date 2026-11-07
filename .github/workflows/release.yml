@@ -80,7 +80,7 @@ jobs:
             echo
             echo "---"
             echo
-            echo "Upgrade: \`npx opencode-vitals install\`"
+            echo "Install: add \`opencode-vitals\` to \`plugins\` in \`opencode.json\`."
           } > release-notes.md
 
           echo "notes: $(wc -l < release-notes.md) lines from the changelog"
@@ -114,11 +114,11 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git tag -a "v$VERSION" -m "OpenCode Vitals $VERSION"
+          git tag -a "v$VERSION" -m "OpenCode Arabic $VERSION"
           git push origin "v$VERSION"
 
           gh release create "v$VERSION" \
-            --title "OpenCode Vitals $VERSION" \
+            --title "OpenCode Arabic $VERSION" \
             --notes-file release-notes.md
 
       - name: Report
@@ -129,13 +129,13 @@ jobs:
           if [ "${{ steps.decide.outputs.publish }}" = "true" ]; then
             echo "Released https://github.com/$GITHUB_REPOSITORY/releases/tag/v$VERSION"
           else
-            echo "### OpenCode Vitals $VERSION"
+            echo "### OpenCode Arabic $VERSION"
             echo
             cat release-notes.md
             echo
             echo "_Not published. Set dry_run to false, or push the version bump._"
             {
-              echo "## OpenCode Vitals $VERSION"
+              echo "## OpenCode Arabic $VERSION"
               echo
               cat release-notes.md
             } >> "$GITHUB_STEP_SUMMARY"

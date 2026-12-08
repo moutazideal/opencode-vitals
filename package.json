@@ -1,6 +1,6 @@
 {
   "name": "opencode-vitals",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "OpenCode plugin that fixes Arabic (RTL) text direction in messages and the prompt box",
   "author": {
     "name": "Moutaz Darwesh",

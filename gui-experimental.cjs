@@ -6,19 +6,39 @@
 const { Plugin, Style } = require("@opencode/plugin/gui")
 
 const CSS = `
-[data-component="assistant-message"],[data-slot="session-turn-assistant-content"],[data-component="text-part"],[data-slot="text-part-body"],[data-component="markdown"],[data-component="markdown"]>*,[data-component="markdown"]>*>*,[data-component="markdown"] ul,[data-component="markdown"] ol,[data-component="markdown"] li,[data-component="markdown"] blockquote,[data-slot="user-message-text"],[data-slot="user-message-text"]>*,[data-slot="session-turn-compaction"],[data-slot="session-turn-compaction"]>*,[data-slot="session-turn-message-content"],[data-slot="session-turn-retry-message"],[data-slot="session-turn-retry-info"],[data-component="composer-editor"],[data-component="input"] [data-slot="input-input"]{unicode-bidi:plaintext!important;text-align:start!important}
+[data-component="assistant-message"],[data-slot="session-turn-assistant-content"],[data-component="text-part"],[data-slot="text-part-body"],[data-component="markdown"],[data-component="markdown"]>*,[data-component="markdown"]>*>*,[data-component="markdown"] ul,[data-component="markdown"] ol,[data-component="markdown"] li,[data-component="markdown"] blockquote,[data-slot="user-message-text"],[data-slot="user-message-text"]>*,[data-slot="session-turn-compaction"],[data-slot="session-turn-compaction"]>*,[data-slot="session-turn-message-content"],[data-slot="session-turn-retry-message"],[data-slot="session-turn-retry-info"]{unicode-bidi:normal!important;text-align:start!important}
 [data-component="markdown-code"],[data-component="markdown-mermaid"],[data-component="markdown"] :not(pre)>code,[data-component="markdown"] pre,[data-component="markdown"] pre code,[data-component="shell-submessage"],[data-component="bash-output"],[data-slot="shell-submessage-value"],[data-component="tool-output"],[data-slot="session-turn-diff-path"],[data-slot="session-turn-diff-directory"],[data-slot="session-turn-diff-filename"],[data-slot="apply-patch-directory"],[data-slot="session-review-directory"]{direction:ltr!important;unicode-bidi:isolate!important;text-align:left!important}
+[data-component="composer-editor"],[data-component="input"] [data-slot="input-input"]{unicode-bidi:plaintext!important;text-align:start!important}
 [data-component="composer-editor"]:empty::before,[data-component="composer-editor"] [data-placeholder]{unicode-bidi:plaintext}
 `
 
-const BLOCKS = '[data-component="markdown"]>*,[data-slot="user-message-text"],[data-slot="session-turn-compaction"],[data-slot="session-turn-retry-message"],[data-slot="session-turn-message-content"]'
+const BLOCKS = '[data-component="markdown"]>*,[data-component="markdown"] li,[data-slot="user-message-text"],[data-slot="session-turn-compaction"],[data-slot="session-turn-retry-message"],[data-slot="session-turn-message-content"]'
 const SKIP = '[data-component="markdown-code"],[data-component="markdown-mermaid"],pre,code,[data-component="tool-output"],[data-component="bash-output"],[data-component="shell-submessage"]'
+const ARABIC = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/
+const STRONG = /[A-Za-z\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/
+const ARABIC_ALL = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/g
+const LATIN_ALL = /[A-Za-z]/g
+
+// dir="auto" follows the first strong character, so a line that starts with an
+// English term and continues in Arabic ("ESP GPIO أي — للريلاي GPIO؟") becomes
+// LTR. Choose the direction from the whole block instead: an Arabic first
+// character wins, and a Latin-first block is still RTL when Arabic makes up a
+// meaningful share of it or the block carries Arabic punctuation.
+const directionFor = (text) => {
+  const arabic = (text.match(ARABIC_ALL) || []).length
+  const latin = (text.match(LATIN_ALL) || []).length
+  const first = text.match(STRONG)?.[0]
+  if (!first) return null
+  if (ARABIC.test(first)) return "rtl"
+  if (arabic > 0 && (arabic / (arabic + latin) >= 0.3 || /[؟،؛]/.test(text))) return "rtl"
+  return "ltr"
+}
 
 const mark = (element) => {
   try {
-    if (element?.nodeType === 1 && element.getAttribute("dir") !== "auto" && !element.closest(SKIP)) {
-      element.setAttribute("dir", "auto")
-    }
+    if (element?.nodeType !== 1 || element.closest(SKIP)) return
+    const dir = directionFor(element.textContent || "")
+    if (dir && element.getAttribute("dir") !== dir) element.setAttribute("dir", dir)
   } catch {}
 }
 
@@ -51,7 +71,7 @@ const start = () => {
   apply(document.body)
   try {
     observer = new MutationObserver(schedule)
-    observer.observe(document.body, { childList: true, subtree: true })
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true })
   } catch {}
 }
 

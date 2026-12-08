@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.3.1] - 2026-12-08
+
+### Fixed
+
+- Lines that start with an English term and continue in Arabic — for example
+  `ESP GPIO أي — للريلاي GPIO؟` — were laid out left-to-right because
+  `dir="auto"` follows the first strong character. Direction is now chosen from
+  the whole block: an Arabic first character wins, and a Latin-first block stays
+  RTL when Arabic makes up a meaningful share of it or the block carries Arabic
+  punctuation.
+- List items now get their own direction, and `unicode-bidi: normal` lets that
+  explicit direction win over the app's `plaintext` rule.
+- Direction is re-evaluated as text streams in, not only when nodes are added.
+
 ## [0.3.0] - 2026-11-07
 
 Arabic support only. This release is a rewrite, not a patch: the measuring

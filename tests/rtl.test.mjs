@@ -58,11 +58,12 @@ test("the package is one GUI file and nothing else", () => {
   }
 })
 
-test("setup contributes the Arabic stylesheet and marks message blocks", () => {
-  const arabic = {
+test("setup contributes the Arabic stylesheet and chooses direction from content", () => {
+  const element = (text, closest = () => null) => ({
     nodeType: 1,
+    textContent: text,
     attributes: new Map(),
-    closest: () => null,
+    closest,
     getAttribute(name) {
       return this.attributes.get(name) ?? null
     },
@@ -70,22 +71,15 @@ test("setup contributes the Arabic stylesheet and marks message blocks", () => {
       this.attributes.set(name, value)
     },
     matches: () => false,
-  }
-  const code = {
-    nodeType: 1,
-    attributes: new Map(),
-    closest: () => ({ tagName: "PRE" }),
-    getAttribute(name) {
-      return this.attributes.get(name) ?? null
-    },
-    setAttribute(name, value) {
-      this.attributes.set(name, value)
-    },
-    matches: () => false,
-  }
+  })
+  const arabic = element("الحساس على GPIO14 — صح؟")
+  const latinFirst = element("ESP GPIO أي — للريلاي GPIO؟")
+  const english = element("This is a test كلمة")
+  const latinOnly = element("ESP32 GPIO14")
+  const code = element("ESP GPIO أي — للريلاي GPIO؟", () => ({ tagName: "PRE" }))
   const body = {
     nodeType: 1,
-    querySelectorAll: () => [arabic, code],
+    querySelectorAll: () => [arabic, latinFirst, english, latinOnly, code],
     matches: () => false,
   }
   const definition = load({
@@ -101,16 +95,21 @@ test("setup contributes the Arabic stylesheet and marks message blocks", () => {
   })
 
   assert.equal(typeof cleanup, "function")
+  assert.ok(css.includes("unicode-bidi:normal!important"))
   assert.ok(css.includes("unicode-bidi:plaintext!important"))
   assert.ok(css.includes("text-align:start!important"))
   assert.ok(css.includes("direction:ltr!important"))
   assert.ok(css.includes('[data-slot="user-message-text"]'))
   assert.ok(css.includes('[data-component="composer-editor"]'))
   assert.ok(css.includes('[data-component="markdown-code"]'))
-  assert.equal(arabic.getAttribute("dir"), "auto")
+  assert.equal(arabic.getAttribute("dir"), "rtl")
+  assert.equal(latinFirst.getAttribute("dir"), "rtl")
+  assert.equal(english.getAttribute("dir"), "ltr")
+  assert.equal(latinOnly.getAttribute("dir"), "ltr")
   assert.equal(code.getAttribute("dir"), null)
   assert.equal(FakeObserver.instances.length, 1)
   assert.equal(FakeObserver.instances[0].observed.options.subtree, true)
+  assert.equal(FakeObserver.instances[0].observed.options.characterData, true)
 
   cleanup()
   assert.equal(FakeObserver.instances[0].disconnected, true)

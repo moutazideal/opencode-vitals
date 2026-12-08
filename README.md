@@ -33,9 +33,9 @@ quit OpenCode completely and open it again.
 
 ## What it fixes
 
-- **Assistant messages**: every paragraph, heading, list item and quote decides
-  its own direction from its own first strong character. An Arabic paragraph is
-  right-aligned; an English paragraph beside it stays left-aligned.
+- **Assistant messages**: every paragraph, heading, list item and quote gets its
+  own direction. Arabic content stays right-to-left even when the line starts
+  with an English term; an English paragraph beside it stays left-aligned.
 - **Your messages**: the same per-message direction, so an Arabic prompt sits on
   the right of its bubble.
 - **The prompt box**: each line follows the language you are typing instead of
@@ -49,11 +49,11 @@ The app's chrome — sidebar, titlebar, menus — is not changed.
 ## How it works
 
 The plugin is one file, `gui-experimental.cjs`, loaded into the desktop window.
-It contributes one stylesheet through OpenCode's `Style` registry and marks
-message blocks `dir="auto"`, which also lets OpenCode's own `:dir(rtl)` rules
-mirror the layout. There is no polling and no server; the browser re-evaluates
-`dir="auto"` as text streams in. Its `main` entry removes the files version 0.2
-wrote, then the window is the whole plugin.
+It contributes one stylesheet through OpenCode's `Style` registry and sets each
+message block's direction from its content, which also lets OpenCode's own
+`:dir(rtl)` rules mirror the layout. There is no polling and no server; the DOM
+observer re-evaluates the direction as text streams in. Its `main` entry removes
+the files version 0.2 wrote, then the window is the whole plugin.
 
 Requires OpenCode V2 Desktop with the GUI plugin API (2.2.x). The terminal client
 is unaffected.

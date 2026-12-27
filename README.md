@@ -1,5 +1,11 @@
 # OpenCode Arabic
 
+> **Deprecated — not needed on OpenCode 2.6+.**
+> OpenCode 2.6 (Rust/Rune) renders Arabic RTL natively, including mixed
+> Arabic/English paragraphs and the prompt box. On 2.6+ remove
+> `opencode-vitals` from `opencode.json`; no replacement plugin is needed.
+> This package is deprecated on npm and kept only for OpenCode 2.2–2.5.
+
 Arabic text direction for [OpenCode](https://opencode.ai): messages read and align
 right-to-left, the prompt box follows the language you type, and English keeps
 reading left-to-right in the same conversation. Code, paths and shell output stay

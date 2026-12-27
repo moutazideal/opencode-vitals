@@ -1,5 +1,11 @@
 # Changelog
 
+## Deprecated
+
+OpenCode 2.6+ (Rust/Rune) renders Arabic RTL natively. This plugin is obsolete
+there, deprecated on npm, and kept only for OpenCode 2.2–2.5. No further
+releases are planned.
+
 ## [0.3.1] - 2026-12-08
 
 ### Fixed
